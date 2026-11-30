@@ -11,8 +11,9 @@ from click.testing import CliRunner
 
 from shub import build_egg
 from shub.exceptions import NotFoundException, ShubException, SubcommandException
+from shub.utils import remember_cwd
 
-from .utils import VALID_SCRAPY_CFG, AssertInvokeRaisesMixin, make_git_project
+from .utils import VALID_SCRAPY_CFG, AssertInvokeRaisesMixin, git, make_git_project
 
 
 class BuildProjectEggTest(unittest.TestCase):
@@ -61,6 +62,38 @@ class BuildProjectEggTest(unittest.TestCase):
                 f.write("EXTRA = 1\n")
             names = self._egg_names(*build_egg.build_project_egg())
         assert any("extra" in n for n in names)
+
+    def test_build_egg_includes_files_with_special_names(self):
+        # git quotes such names in its default output
+        with self.runner.isolated_filesystem():
+            make_git_project()
+            for name in ("donn\u00e9es.py", "with space.py", "tracked\u00e9.py"):
+                Path("project", name).touch()
+            git("add", "project/tracked\u00e9.py")
+            names = self._egg_names(*build_egg.build_project_egg())
+        for stem in ("donn\u00e9es", "with space", "tracked\u00e9"):
+            assert any(stem in n for n in names), stem
+
+    def test_build_egg_includes_nested_repository_files(self):
+        # A checked-out submodule is a single directory entry for the outer
+        # repository; its files are still part of the project.
+        with self.runner.isolated_filesystem():
+            make_git_project()
+            vendored = Path("project", "vendored")
+            vendored.mkdir()
+            (vendored / "__init__.py").touch()
+            (vendored / "module.py").touch()
+            (vendored / "ignored.py").touch()
+            (vendored / ".gitignore").write_text("ignored.py\n")
+            with remember_cwd():
+                os.chdir(vendored)
+                git("init", "-q")
+                git("add", ".")
+                git("commit", "-q", "-m", "initial commit")
+            git("add", "project/vendored")
+            names = self._egg_names(*build_egg.build_project_egg())
+        assert any(n.endswith("vendored/module.py") for n in names)
+        assert not any("ignored" in n for n in names)
 
     def test_build_egg_skips_tracked_file_deleted_on_disk(self):
         # A file staged for deletion (removed from disk, but the removal not

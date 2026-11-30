@@ -14,7 +14,6 @@ from shub.utils import (
     create_default_setup_py,
     inside_project,
     remember_cwd,
-    run_cmd,
     run_python,
 )
 
@@ -127,6 +126,36 @@ def _build_egg_in_cwd():
     return egg, d
 
 
+def _git_filtered_files(git, directory="."):
+    """
+    Return the paths, relative to the current directory, of the files under
+    *directory* that git tracks or that are untracked but not ignored.
+
+    A nested repository, e.g. a checked-out submodule, is a single entry for
+    the repository that contains it, so its files are listed from inside it.
+    """
+    try:
+        output = subprocess.check_output(  # noqa: S603
+            # -z: NUL-separated and unquoted, so that names with non-ASCII or
+            # special characters come out as they are on disk.
+            [git, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=directory,
+            stderr=subprocess.PIPE,
+        )
+    except (subprocess.CalledProcessError, OSError) as e:
+        raise SubcommandException(f"Error while calling 'git ls-files': {e}") from e
+    files = []
+    for entry in filter(None, output.split(b"\0")):
+        path = Path(directory, os.fsdecode(entry))
+        if path.is_file():
+            files.append(path)
+        elif path.is_dir() and (path / ".git").exists():
+            files.extend(_git_filtered_files(git, path))
+        # Anything else is skipped: e.g. a tracked file deleted on disk but
+        # not yet removed from the index, or a submodule not checked out.
+    return files
+
+
 def _build_egg_from_git_filtered_files(git):
     """
     Copy the working directory into a temporary directory, leaving out
@@ -138,16 +167,9 @@ def _build_egg_from_git_filtered_files(git):
     strips out gitignored cruft (build artifacts, local secrets, stray
     virtualenvs, etc.), it doesn't require anything to be committed.
     """
-    paths = run_cmd(
-        [git, "ls-files", "--cached", "--others", "--exclude-standard"],
-    ).splitlines()
     filtered_dir = tempfile.mkdtemp(prefix="shub-deploy-filtered-")
     try:
-        for path in paths:
-            if not Path(path).is_file():
-                # e.g. a tracked file staged for deletion but not yet removed
-                # from the index
-                continue
+        for path in _git_filtered_files(git):
             dest = Path(filtered_dir, path)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, dest)
