@@ -74,7 +74,7 @@ class MigrateEggsTest(unittest.TestCase):
 
         main("default")
         self.clickm.confirm.assert_called_with(
-            "Eggs will be stored in ./eggs, are you sure ? "
+            "Eggs will be stored in ./eggs, are you sure ? ", abort=True
         )
 
         files = self.walksorted()
