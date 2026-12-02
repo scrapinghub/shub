@@ -8,6 +8,7 @@ import requests
 from shub.config import list_targets_callback, load_shub_config
 from shub.exceptions import ShubException
 from shub.image import utils
+from shub.utils import _escape_control_chars
 
 SETTING_TYPES = ["project_settings", "organization_settings", "enabled_addons"]
 
@@ -61,7 +62,7 @@ def list_cmd_full(target, silent, version):
         image_name, target_conf.project_id, target_conf.endpoint, target_conf.apikey
     )
     for spider in metadata.get("spiders", []):
-        click.echo(spider)
+        click.echo(_escape_control_chars(str(spider)))
 
 
 def list_cmd(image_name, project, endpoint, apikey):

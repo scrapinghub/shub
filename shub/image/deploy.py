@@ -14,6 +14,7 @@ from shub.config import list_targets_callback, load_shub_config
 from shub.exceptions import ShubException
 from shub.image import list as list_mod
 from shub.image import utils
+from shub.utils import _escape_control_chars
 
 VALIDSPIDERNAME = re.compile("^[a-z0-9][-._a-z0-9]+$", re.IGNORECASE)
 STORE_N_LAST_STATUS_URLS = 5
@@ -99,7 +100,11 @@ def deploy_cmd(target, version, username, password, email, apikey, insecure):
     )
     if req.status_code == 400:
         reason = req.json().get("non_field_errors")
-        raise ShubException("\n".join(reason) if reason else req.text)
+        raise ShubException(
+            _escape_control_chars(
+                "\n".join(reason) if reason else req.text, keep="\t\n"
+            )
+        )
     req.raise_for_status()
     status_url = req.headers["location"]
     status_id = utils.store_status_url(status_url, limit=STORE_N_LAST_STATUS_URLS)

@@ -36,6 +36,7 @@ from shub.exceptions import (
 )
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_C1_CONTROL_CHARS_RE = re.compile(r"[\x7f-\x9f]")
 
 FALLBACK_ENCODING = "utf-8"
 STDOUT_ENCODING = sys.stdout.encoding or FALLBACK_ENCODING
@@ -63,13 +64,22 @@ setup(
 """
 
 
-def escape_control_chars(text, keep=""):
+def _escape_control_chars(text, keep=""):
     """Return ``text`` with its control characters, except those in ``keep``,
     replaced by visible hexadecimal escapes, so that it cannot drive the
     terminal it is printed to."""
     return _CONTROL_CHARS_RE.sub(
         lambda m: m.group() if m.group() in keep else f"\\x{ord(m.group()):02x}",
         text,
+    )
+
+
+def _dump_json(obj):
+    """Return ``obj`` as JSON that keeps non-ASCII text readable and has no
+    control characters: ``json.dumps()`` escapes only those below U+0020."""
+    return _C1_CONTROL_CHARS_RE.sub(
+        lambda m: f"\\u{ord(m.group()):04x}",
+        json.dumps(obj, ensure_ascii=False),
     )
 
 
@@ -141,7 +151,7 @@ def make_deploy_request(url, data, files, auth, verbose, keep_log):
             error = _get_deploy_error(rsp.json())
         except (ValueError, TypeError, KeyError, AttributeError):
             error = rsp.text or f"Status {rsp.status_code:d}"
-        error = escape_control_chars(str(error), keep="\t\n")
+        error = _escape_control_chars(str(error), keep="\t\n")
         msg = f"Deploy failed ({rsp.status_code}):\n{error}"
         raise RemoteErrorException(msg) from exc
     except requests.RequestException as exc:
@@ -197,7 +207,7 @@ def _echo_remote_line(line):
     """Echo one line of remote output with its control characters escaped."""
     if isinstance(line, bytes):
         line = line.decode("utf-8", errors="replace")
-    click.echo(escape_control_chars(line, keep="\t"))
+    click.echo(_escape_control_chars(line, keep="\t"))
 
 
 def write_and_echo_logs(keep_log, last_logs, rsp, verbose):
@@ -587,7 +597,7 @@ def job_resource_iter(job, resource, output_json=False, follow=True, tail=None):
     while True:
         for item in resource.iter(startafter=last_item_key, meta=["_key"]):
             last_item_key = item["_key"]
-            yield json.dumps(item, ensure_ascii=False) if output_json else item
+            yield _dump_json(item) if output_json else item
         if not follow or not job_live(job):
             break
         # Workers only upload data to hubstorage every 15 seconds

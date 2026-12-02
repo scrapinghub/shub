@@ -895,6 +895,13 @@ def test_make_deploy_request_error(payload, expected):
     assert exc_info.value.message == f"Deploy failed (400):\n{expected}"
 
 
+def test_dump_json_escapes_control_characters():
+    obj = {"text": "jarz\u0119bina \x1b[2J \x7f \x9b"}
+    dumped = utils._dump_json(obj)
+    assert dumped == '{"text": "jarz\u0119bina \\u001b[2J \\u007f \\u009b"}'
+    assert json.loads(dumped) == obj
+
+
 def test_make_deploy_request_error_text_escapes_control_characters():
     rsp = Mock(status_code=502, text="<p>oops \x1b]52;c;ZWNobw==\x07\rforged</p>")
     rsp.json.side_effect = ValueError

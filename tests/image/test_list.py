@@ -72,6 +72,20 @@ def test_cli(requests_get_mock, get_docker_client_mock, is_binary_logs):
 @pytest.mark.usefixtures("project_dir")
 @mock.patch("shub.image.utils.get_docker_client")
 @mock.patch("requests.get")
+def test_cli_escapes_control_characters(requests_get_mock, get_docker_client_mock):
+    # The spider names come from the project image. Their validation lets a
+    # trailing newline through.
+    requests_get_mock.return_value = _get_settings_mock()
+    logs = json.dumps({"project_type": "scrapy", "spiders": ["abc\n", "def"]})
+    get_docker_client_mock.return_value = _mock_docker_client(logs=logs)
+    result = CliRunner().invoke(cli, ["dev", "-s", "--version", "test"])
+    assert result.exit_code == 0
+    assert result.output.endswith("abc\\x0a\ndef\n")
+
+
+@pytest.mark.usefixtures("project_dir")
+@mock.patch("shub.image.utils.get_docker_client")
+@mock.patch("requests.get")
 def test_cli_image_info_error(requests_get_mock, get_docker_client_mock):
     """Case when shub-image-info command failed with unknown exit code."""
     requests_get_mock.return_value = _get_settings_mock()

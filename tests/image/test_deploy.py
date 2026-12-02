@@ -67,6 +67,31 @@ def test_cli(list_mocked, post_mocked, get_mocked):
 
 
 @pytest.mark.usefixtures("project_dir")
+@mock.patch("requests.post")
+@mock.patch("shub.image.list.list_cmd")
+@pytest.mark.parametrize(
+    "json_data",
+    [
+        {"non_field_errors": ["a\x1b[2Jb", "c\x9bd"]},
+        {},
+    ],
+)
+def test_cli_bad_request_escapes_control_characters(
+    list_mocked, post_mocked, json_data
+):
+    list_mocked.return_value = {"project_type": "scrapy", "spiders": ["abc"]}
+    post_req = mock.Mock()
+    post_req.status_code = 400
+    post_req.json.return_value = json_data
+    post_req.text = "a\x1b[2Jb\nc\x9bd"
+    post_mocked.return_value = post_req
+
+    result = CliRunner().invoke(cli, ["dev", "--version", "test"])
+    assert result.exit_code != 0
+    assert "a\\x1b[2Jb\nc\\x9bd" in result.output
+
+
+@pytest.mark.usefixtures("project_dir")
 @mock.patch("requests.get")
 @mock.patch("requests.post")
 @mock.patch("shub.image.list.list_cmd")

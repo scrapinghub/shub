@@ -15,7 +15,7 @@ from shub.exceptions import (
     NotFoundException,
     RemoteErrorException,
 )
-from shub.utils import escape_control_chars
+from shub.utils import _escape_control_chars
 
 EXAMPLE_REPO = "scrapinghub/custom-images-examples"
 AVAILABLE_PROJECTS_URL = (
@@ -108,8 +108,8 @@ def list_projects(projects):
             sorted(
                 [
                     (
-                        escape_control_chars(name),
-                        escape_control_chars(info["description"] or ""),
+                        _escape_control_chars(name),
+                        _escape_control_chars(info["description"] or ""),
                     )
                     for name, info in projects.items()
                 ],
