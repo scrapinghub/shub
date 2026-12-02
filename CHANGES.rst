@@ -23,8 +23,6 @@ Changes
     that aren't gitignored, are still included. Projects that aren't inside
     a git repository, or where ``git`` isn't available, keep the previous
     behavior of deploying the working directory as-is.
-    Files whose names have non-ASCII or special characters, and the files
-    of checked-out git submodules, are included as well.
 
 -   When ``shub deploy`` creates a new ``scrapinghub.yml`` for a project that
     does not use a custom Docker image, it now sets ``stack`` to the latest

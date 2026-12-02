@@ -149,10 +149,11 @@ def _git_filtered_files(git, directory="."):
         path = Path(directory, os.fsdecode(entry))
         if path.is_file():
             files.append(path)
-        elif path.is_dir() and (path / ".git").exists():
+        elif not path.is_symlink() and path.is_dir() and (path / ".git").exists():
             files.extend(_git_filtered_files(git, path))
         # Anything else is skipped: e.g. a tracked file deleted on disk but
-        # not yet removed from the index, or a submodule not checked out.
+        # not yet removed from the index, a submodule not checked out, or a
+        # symbolic link to a directory.
     return files
 
 

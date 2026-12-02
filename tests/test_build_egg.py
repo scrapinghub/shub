@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -94,6 +95,30 @@ class BuildProjectEggTest(unittest.TestCase):
             names = self._egg_names(*build_egg.build_project_egg())
         assert any(n.endswith("vendored/module.py") for n in names)
         assert not any("ignored" in n for n in names)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs symbolic links")
+    def test_build_egg_does_not_follow_directory_symlinks(self):
+        with (
+            tempfile.TemporaryDirectory() as sibling,
+            self.runner.isolated_filesystem(),
+        ):
+            make_git_project()
+            # A link back into the project, and a link to another repository.
+            Path("loop").symlink_to(".")
+            with remember_cwd():
+                os.chdir(sibling)
+                Path("sibling.py").touch()
+                git("init", "-q")
+                git("add", ".")
+                git("commit", "-q", "-m", "initial commit")
+            Path("sibling").symlink_to(sibling)
+            git("add", "loop", "sibling")
+            files = build_egg._git_filtered_files("git")
+        assert sorted(map(str, files)) == [
+            ".gitignore",
+            str(Path("project", "__init__.py")),
+            "scrapy.cfg",
+        ]
 
     def test_build_egg_skips_tracked_file_deleted_on_disk(self):
         # A file staged for deletion (removed from disk, but the removal not
