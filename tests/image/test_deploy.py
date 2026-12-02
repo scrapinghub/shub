@@ -67,6 +67,31 @@ def test_cli(list_mocked, post_mocked, get_mocked):
 
 
 @pytest.mark.usefixtures("project_dir")
+@mock.patch("requests.post")
+@mock.patch("shub.image.list.list_cmd")
+@pytest.mark.parametrize(
+    "json_data",
+    [
+        {"non_field_errors": ["a\x1b[2Jb", "c\x9bd"]},
+        {},
+    ],
+)
+def test_cli_bad_request_escapes_control_characters(
+    list_mocked, post_mocked, json_data
+):
+    list_mocked.return_value = {"project_type": "scrapy", "spiders": ["abc"]}
+    post_req = mock.Mock()
+    post_req.status_code = 400
+    post_req.json.return_value = json_data
+    post_req.text = "a\x1b[2Jb\nc\x9bd"
+    post_mocked.return_value = post_req
+
+    result = CliRunner().invoke(cli, ["dev", "--version", "test"])
+    assert result.exit_code != 0
+    assert "a\\x1b[2Jb\nc\\x9bd" in result.output
+
+
+@pytest.mark.usefixtures("project_dir")
 @mock.patch("requests.get")
 @mock.patch("requests.post")
 @mock.patch("shub.image.list.list_cmd")
@@ -178,6 +203,16 @@ def test_progress_verbose_logic():
     assert _load_deploy_event_result(lines[-2]) == DEPLOY_EVENTS_BASE_SAMPLE[-1]
     # test that progress events are included in the output
     assert _load_deploy_event_result(lines[-3]) == DEPLOY_EVENTS_BASE_SAMPLE[-2]
+
+
+def test_progress_verbose_logic_escapes_a_string_event():
+    progress_cmd = _get_logged_progress_cmd(
+        _LoggedDeployProgress, ["ok\x1b]0;title\x07\rfake"]
+    )
+    result = CliRunner().invoke(progress_cmd)
+    assert result.exit_code == 0
+    assert not any(c in result.output for c in "\x1b\x07\r")
+    assert "'ok\\x1b]0;title\\x07\\rfake'" in result.output
 
 
 @pytest.mark.usefixtures("monkeypatch_bar_rate")
