@@ -67,7 +67,7 @@ class Migrator:
     def migrate_eggs(self):
         eggsdir = "./eggs"
         msg = f"Eggs will be stored in {eggsdir}, are you sure ? "
-        click.confirm(msg)
+        click.confirm(msg, abort=True)
         Path(eggsdir).mkdir(exist_ok=True)
 
         for filename in self.eggs:
