@@ -1,4 +1,4 @@
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import click
 import requests
@@ -42,9 +42,18 @@ def cli():
         conf["apikeys"][apikey_name] = key
 
 
+def _apikey_page(endpoint=None):
+    """The dashboard page that shows the API key of an account at *endpoint*."""
+    for url in (endpoint, ShubConfig.DEFAULT_ENDPOINT):
+        parts = urlparse(url or "")
+        if parts.scheme in {"http", "https"} and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}/o/settings/apikey"
+    return None
+
+
 def _get_apikey(suggestion="", endpoint=None):
     suggestion_txt = f" ({suggestion})" if suggestion else ""
-    click.echo("Enter your API key from https://app.zyte.com/o/settings/apikey")
+    click.echo(f"Enter your API key from {_apikey_page(endpoint)}")
     while True:
         key = input(f"API key{suggestion_txt}: ") or suggestion
         click.echo("Validating API key...")

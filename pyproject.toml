@@ -50,6 +50,7 @@ Tracker = "https://github.com/scrapinghub/shub/issues"
 
 [project.scripts]
 shub = "shub.tool:cli"
+git-credential-shub = "shub.git_credential:main"
 
 [dependency-groups]
 docs = ["sphinx-rtd-theme"]

@@ -1,0 +1,285 @@
+"""git-credential-shub: git calls this when it needs a password for the repository of
+a Scrapy Cloud project.
+
+It exchanges the API key that shub already has (``shub login``) for a short-lived
+token that reaches that one repository, and keeps the token until shortly before it
+expires. ``shub git setup`` tells git to use it; nobody runs it by hand.
+
+git starts this on every command that talks to the server, twice (to ask for a
+password, then to say whether it worked), so it is a program of its own instead of a
+``shub`` subcommand, and it imports the rest of shub only when it has to ask for a new
+token.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+# The repository of project 2 of organization 1 is org-1/project-2, with or without .git.
+_PROJECT_PATH = re.compile(r"^org-\d+/project-(\d+)(?:\.git)?$")
+# A token is replaced this long before it expires, so that no command starts with one
+# that expires under it.
+_RENEW_BEFORE_S = 10 * 60
+# For an answer that does not say when the token expires.
+_FALLBACK_LIFETIME_S = 45 * 60
+_TIMEOUT_S = 30
+
+
+def _say(message: str) -> None:
+    sys.stderr.write(f"shub git: {message}\n")
+
+
+def cache_dir() -> Path:
+    override = os.environ.get("SHUB_GIT_CACHE")
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "shub" / "git-credentials"
+
+
+def _cache_file(endpoint: str, address: str) -> Path:
+    name = hashlib.sha256(f"{endpoint}\n{address}".encode()).hexdigest()[:32]
+    return cache_dir() / f"{name}.json"
+
+
+def _read_cache(file: Path) -> dict | None:
+    try:
+        cached = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cached, dict) or not cached.get("secret"):
+        return None
+    if float(cached.get("until") or 0) <= time.time():
+        return None
+    return cached
+
+
+def _write_cache(file: Path, cached: dict) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = file.with_name(f"{file.name}.{os.getpid()}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(cached, f)
+    temporary.replace(file)
+
+
+def normalize_endpoint(url: str) -> str:
+    return url.rstrip("/") + "/"
+
+
+def apikey_for(conf, endpoint: str) -> str | None:
+    """The API key shub has for the endpoint at this URL, as shub itself picks it: a
+    key filed under the URL, else the key of an endpoint name that points at it.
+    """
+    endpoint = normalize_endpoint(endpoint)
+    for name, key in conf.apikeys.items():
+        if (
+            name.startswith(("http://", "https://"))
+            and normalize_endpoint(name) == endpoint
+        ):
+            return str(key)
+    for name, url in conf.endpoints.items():
+        if normalize_endpoint(str(url)) == endpoint and name in conf.apikeys:
+            return str(conf.apikeys[name])
+    return None
+
+
+def _expiry(answer: dict, now: float) -> tuple[float, float | None]:
+    """Until when to use the token, and when it expires if the answer says so."""
+    from datetime import datetime  # noqa: PLC0415
+
+    try:
+        expires = datetime.fromisoformat(
+            str(answer["expires_at"]).replace("Z", "+00:00")
+        ).timestamp()
+    except (KeyError, ValueError):
+        return now + _FALLBACK_LIFETIME_S, None
+    until = expires - _RENEW_BEFORE_S
+    return (until if until > now else expires), expires
+
+
+def _key_is_known(endpoint: str, key: str) -> bool:
+    """Whether Scrapy Cloud knows the API key at all, asked as ``shub login`` asks.
+    True when that cannot be found out."""
+    from urllib.parse import urljoin  # noqa: PLC0415
+
+    import requests  # noqa: PLC0415
+
+    try:
+        # The key as the user name, as for the token itself: not in a URL, which
+        # servers and proxies log.
+        response = requests.get(
+            urljoin(endpoint, "v2/users/me"), auth=(key, ""), timeout=_TIMEOUT_S
+        )
+    except requests.RequestException:
+        return True
+    return response.status_code not in {401, 403}
+
+
+def _new_token(endpoint: str, project: str, address: str) -> dict | None:
+    """Ask Scrapy Cloud for a token to the project's repository. None, with the reason
+    said, when there is none to have.
+    """
+    # Imported here: a command that finds its token in the cache does not pay for them.
+    from urllib.parse import urljoin  # noqa: PLC0415
+
+    import requests  # noqa: PLC0415
+
+    from shub.config import load_shub_config  # noqa: PLC0415
+    from shub.exceptions import ShubException  # noqa: PLC0415
+
+    try:
+        key = apikey_for(load_shub_config(), endpoint)
+    except ShubException as e:
+        _say(f"could not read shub's configuration: {e.format_message()}")
+        return None
+    if not key:
+        _say(f"no API key for {endpoint}; run 'shub git setup' again")
+        return None
+
+    url = urljoin(endpoint, f"projects/{project}/repo/credentials")
+    try:
+        # Write access, which includes reading. A member who can only read the
+        # project gets no git access at all: Scrapy Cloud refuses them (403).
+        response = requests.post(
+            url,
+            auth=(key, ""),
+            json={"capabilities": ["push"]},
+            timeout=_TIMEOUT_S,
+        )
+    except requests.RequestException as e:
+        _say(f"could not reach {endpoint} ({type(e).__name__})")
+        return None
+
+    status = response.status_code
+    if status == 403 and not _key_is_known(endpoint, key):
+        # Scrapy Cloud answers 403, not 401, to a key it does not know.
+        status = 401
+    reasons = {
+        401: f"the API key shub has for {endpoint} was refused; replace it in "
+        "~/.scrapinghub.yml, or remove it there and run 'shub git setup' again",
+        403: f"no git access to project {project} with this API key: it takes a "
+        "member who may change the project",
+        404: f"project {project} has no repository yet, or this account cannot see it",
+        429: f"too many git tokens are live for project {project}; try again later",
+    }
+    if status != 200:
+        _say(
+            reasons.get(
+                status,
+                f"Scrapy Cloud answered {status} for project {project}",
+            )
+        )
+        return None
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not answer.get("secret"):
+        _say("Scrapy Cloud answered without a token")
+        return None
+    # Only the repository's own address gets its token, whatever address git asked for.
+    remote = str(answer.get("remote_url") or "")
+    if remote.removesuffix(".git") != address:
+        _say(
+            f"project {project} lives at {remote or 'an unknown address'}, not at {address}"
+        )
+        return None
+    now = time.time()
+    until, expires = _expiry(answer, now)
+    return {
+        "username": str(answer.get("username") or "zyte"),
+        "secret": str(answer["secret"]),
+        "until": until,
+        "expires": expires,
+    }
+
+
+def _read_request(stream) -> dict[str, str]:
+    """What git asks about: one key=value per line, up to an empty line or the end."""
+    request = {}
+    for raw in stream:
+        line = raw.rstrip("\r\n")
+        if not line:
+            break
+        name, _, value = line.partition("=")
+        request[name] = value
+    return request
+
+
+def _answer(cached: dict) -> None:
+    lines = [f"username={cached['username']}", f"password={cached['secret']}"]
+    if cached.get("expires"):
+        lines.append(f"password_expiry_utc={int(cached['expires'])}")
+    # Bytes, so that Windows does not turn the line ends into ones git keeps in the
+    # password.
+    sys.stdout.buffer.write(("\n".join(lines) + "\n").encode())
+    sys.stdout.buffer.flush()
+
+
+def run(argv: list[str], stdin) -> int:
+    endpoint = None
+    args = list(argv)
+    if len(args) >= 2 and args[0] == "--endpoint":
+        endpoint = normalize_endpoint(args[1])
+        args = args[2:]
+    operation = args[0] if args else ""
+    # "store" says the password worked: nothing to do, the token is already kept.
+    if operation not in {"get", "erase"}:
+        return 0
+
+    request = _read_request(stdin)
+    protocol, host, path = (request.get(k, "") for k in ("protocol", "host", "path"))
+    if protocol not in {"http", "https"} or not host:
+        return 0
+    if not path:
+        if operation == "get":
+            _say(
+                "git did not say which repository it wants; run 'shub git setup' again"
+            )
+        return 0
+    match = _PROJECT_PATH.match(path)
+    if not match:
+        return 0  # not a project's repository: not ours to answer
+    project = match.group(1)
+    address = f"{protocol}://{host}/{path.removesuffix('.git')}"
+
+    if endpoint is None:
+        from shub.config import ShubConfig  # noqa: PLC0415
+
+        endpoint = normalize_endpoint(ShubConfig.DEFAULT_ENDPOINT)
+    file = _cache_file(endpoint, address)
+
+    if operation == "erase":
+        # git says the token was refused: forget it, the next command gets a new one.
+        file.unlink(missing_ok=True)
+        return 0
+
+    cached = _read_cache(file)
+    if cached is None:
+        cached = _new_token(endpoint, project, address)
+        if cached is None:
+            return 0
+        try:
+            _write_cache(file, cached)
+        except OSError as e:
+            _say(f"could not keep the token for later ({e})")
+    _answer(cached)
+    return 0
+
+
+def main() -> None:
+    sys.exit(run(sys.argv[1:], sys.stdin))
+
+
+if __name__ == "__main__":
+    main()
