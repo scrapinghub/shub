@@ -78,7 +78,9 @@ def test_start_crawl(docker_client):
 def test_shub_image_info(docker_client):
     assert _check_shub_image_info_entry("image", docker_client) is None
     docker_client.create_container.assert_called_with(
-        image="image", command=["which", "shub-image-info"]
+        **with_docker_platform(
+            {"image": "image", "command": ["which", "shub-image-info"]}
+        )
     )
     docker_client.wait.return_value = {"Error": None, "StatusCode": 1}
     with pytest.raises(shub_exceptions.NotFoundException):
