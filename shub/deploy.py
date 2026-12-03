@@ -51,6 +51,10 @@ You can also deploy an existing project egg:
 
     shub deploy --egg egg_name
 
+To deploy to a deploy track, leaving the project's current deploy as it is:
+
+    shub deploy --track my-track
+
 To build an egg without deploying it, use `shub build-egg`:
 
     shub build-egg egg_name
@@ -110,8 +114,19 @@ def _deprecate_build_egg_parameter(ctx, param, value):
     is_flag=True,
     help="Build the egg from the files committed to git HEAD",
 )
+@click.option("--track", metavar="NAME", help="The deploy track to deploy to")
 def cli(
-    target, version, debug, egg, build_egg, verbose, keep_log, ignore_size, from_head
+    target,
+    version,
+    debug,
+    egg,
+    build_egg,
+    verbose,
+    keep_log,
+    ignore_size,
+    from_head,
+    *,
+    track,
 ):
     if build_egg is not None:
         build_egg_cmd(build_egg, debug, from_head)
@@ -129,6 +144,12 @@ def cli(
             keep_log,
             conf=conf,
             from_head=from_head,
+            track=track,
+        )
+    elif track is not None:
+        raise BadParameterException(
+            "--track is not supported for custom Docker images.",
+            param_hint="--track",
         )
     elif image.startswith(SH_IMAGES_REGISTRY):
         upload_cmd(target, version)
@@ -140,14 +161,25 @@ def cli(
 
 
 def deploy_cmd(
-    target, version, debug, egg, verbose, keep_log, conf=None, from_head=False
+    target,
+    version,
+    debug,
+    egg,
+    verbose,
+    keep_log,
+    conf=None,
+    from_head=False,
+    *,
+    track=None,
 ):
     egg = egg and str(Path(egg).absolute())
     with _project_cwd():
-        _deploy_cmd(target, version, debug, egg, verbose, keep_log, conf, from_head)
+        _deploy_cmd(
+            target, version, debug, egg, verbose, keep_log, conf, from_head, track
+        )
 
 
-def _deploy_cmd(target, version, debug, egg, verbose, keep_log, conf, from_head):
+def _deploy_cmd(target, version, debug, egg, verbose, keep_log, conf, from_head, track):
     tmpdir = None
     try:
         conf = conf or load_shub_config()
@@ -172,6 +204,7 @@ def _deploy_cmd(target, version, debug, egg, verbose, keep_log, conf, from_head)
             targetconf.stack,
             targetconf.requirements_file,
             targetconf.eggs,
+            track=track,
         )
         click.echo(
             f"Run your spiders at: https://app.zyte.com/p/{targetconf.project_id}/"
@@ -184,7 +217,7 @@ def _url(endpoint, action):
     return urljoin(endpoint, action)
 
 
-def _upload_egg(
+def _upload_egg(  # noqa: PLR0912
     endpoint,
     eggpath,
     project,
@@ -195,6 +228,8 @@ def _upload_egg(
     stack=None,
     requirements_file=None,
     eggs=None,
+    *,
+    track=None,
 ):
     expanded_eggs = []
     for e in eggs or []:
@@ -216,6 +251,8 @@ def _upload_egg(
     data = {"project": project, "version": version}
     if stack:
         data["stack"] = stack
+    if track:
+        data["track"] = track
 
     try:
         files = [("eggs", open(path, "rb")) for path in expanded_eggs]  # noqa: PTH123
@@ -233,7 +270,10 @@ def _upload_egg(
         raise ShubException(f"{e.strerror} {e.filename}") from e
     files.append(("egg", Path(eggpath).open("rb")))
     url = _url(endpoint, "scrapyd/addversion.json")
-    click.echo(f'Deploying to Scrapy Cloud project "{project}"')
+    if track:
+        click.echo(f'Deploying to track "{track}" of Scrapy Cloud project "{project}"')
+    else:
+        click.echo(f'Deploying to Scrapy Cloud project "{project}"')
     return make_deploy_request(url, data, files, auth, verbose, keep_log)
 
 
