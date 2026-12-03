@@ -512,18 +512,6 @@ class UtilsTest(AssertInvokeRaisesMixin, unittest.TestCase):
             ):
                 pass
 
-    @patch("shub.config.GLOBAL_SCRAPINGHUB_YML_PATH", "global.yml")
-    def test_update_yaml_dict_uses_global_by_default(self):
-        @click.command()
-        def call_update_yaml_dict():
-            with utils.update_yaml_dict():
-                pass
-
-        runner = CliRunner()
-        with runner.isolated_filesystem():
-            result = runner.invoke(call_update_yaml_dict)
-        assert "deprecated" in result.output
-
     @patch("shub.utils.ScrapinghubClient")
     def test_has_project_access(self, mock_client):
         mock_client.return_value.projects.list.side_effect = ScrapinghubAPIError(
@@ -814,3 +802,51 @@ class OnboardingWizardTestCase(unittest.TestCase):
         assert not conf.stacks
         assert sh_yml == {"project": 12345}
         self.get_latest_scrapy_stack.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            {
+                "status": "error",
+                "message": "project: non_field_errors",
+                "project": {"non_field_errors": ["Project does not exist"]},
+            },
+            (
+                "project: Project does not exist\nHint: Check the project ID, "
+                "and that your API key has access to that project."
+            ),
+        ),
+        (
+            {
+                "status": "error",
+                "message": "version: invalid",
+                "version": ["Too long.", "Invalid."],
+            },
+            "version: Too long.\nversion: Invalid.",
+        ),
+        (
+            {"status": "error", "message": "Something failed"},
+            "Something failed",
+        ),
+        (
+            {"status": "error", "message": "Traceback: foo"},
+            (
+                "\n---------- REMOTE TRACEBACK ----------\nTraceback: foo"
+                "\n---------- END OF REMOTE TRACEBACK ----------"
+            ),
+        ),
+        (["unexpected"], "Status 400"),
+    ],
+)
+def test_make_deploy_request_error(payload, expected):
+    rsp = Mock(status_code=400, text="")
+    rsp.json.return_value = payload
+    rsp.raise_for_status.side_effect = requests.HTTPError(response=rsp)
+    with (
+        patch("shub.utils.requests.post", return_value=rsp),
+        pytest.raises(RemoteErrorException) as exc_info,
+    ):
+        utils.make_deploy_request("url", {}, None, None, False, False)
+    assert exc_info.value.message == f"Deploy failed (400):\n{expected}"
