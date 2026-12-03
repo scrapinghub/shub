@@ -70,6 +70,17 @@ def remember_cwd():
         os.chdir(current_dir)
 
 
+@contextlib.contextmanager
+def _project_cwd():
+    """Change the current directory to that of the closest scrapy.cfg, if any,
+    and restore it afterwards."""
+    scrapy_cfg = closest_file("scrapy.cfg")
+    with remember_cwd():
+        if scrapy_cfg:
+            os.chdir(Path(scrapy_cfg).parent)
+        yield
+
+
 def get_scrapinghub_client_from_config(conf):
     return ScrapinghubClient(conf.apikey, dash_endpoint=conf.endpoint)
 
@@ -115,19 +126,45 @@ def make_deploy_request(url, data, files, auth, verbose, keep_log):
             raise InvalidAuthException from exc
 
         try:
-            error = rsp.json()["message"]
-            if "Traceback" in error:
-                error = (
-                    "\n---------- REMOTE TRACEBACK ----------\n"
-                    + error
-                    + "\n---------- END OF REMOTE TRACEBACK ----------"
-                )
-        except (ValueError, TypeError, KeyError):
+            error = _get_deploy_error(rsp.json())
+        except (ValueError, TypeError, KeyError, AttributeError):
             error = rsp.text or f"Status {rsp.status_code:d}"
         msg = f"Deploy failed ({rsp.status_code}):\n{error}"
         raise RemoteErrorException(msg) from exc
     except requests.RequestException as exc:
         raise RemoteErrorException(f"Deploy failed: {exc}") from exc
+
+
+def _get_deploy_error(payload):
+    details = {k: v for k, v in payload.items() if k not in ("status", "message")}
+    if not details:
+        error = payload["message"]
+        if "Traceback" in error:
+            error = (
+                "\n---------- REMOTE TRACEBACK ----------\n"
+                + error
+                + "\n---------- END OF REMOTE TRACEBACK ----------"
+            )
+        return error
+    error = "\n".join(_iter_field_errors(details))
+    if "project" in details:
+        error += (
+            "\nHint: Check the project ID, and that your API key has "
+            "access to that project."
+        )
+    return error
+
+
+def _iter_field_errors(errors, prefix=""):
+    if isinstance(errors, dict):
+        for key, value in errors.items():
+            key_prefix = prefix if key == "non_field_errors" else f"{prefix}{key}: "
+            yield from _iter_field_errors(value, key_prefix)
+    elif isinstance(errors, list):
+        for error in errors:
+            yield from _iter_field_errors(error, prefix)
+    else:
+        yield f"{prefix}{errors}"
 
 
 def _check_deploy_files_size(files):
@@ -670,20 +707,11 @@ def download_from_pypi(dest, pkg=None, reqfile=None, extra_args=None):
 
 
 @contextlib.contextmanager
-def update_yaml_dict(conf_path=None):
+def update_yaml_dict(conf_path):
     """
     Context manager for updating a YAML file. Key ordering and comments are not
     preserved.
     """
-    if not conf_path:
-        click.secho(
-            "Using update_yaml_dict without path is deprecated. Import"
-            " GLOBAL_SCRAPINGHUB_YML_PATH from shub.config",
-            fg="yellow",
-        )
-        from shub.config import GLOBAL_SCRAPINGHUB_YML_PATH  # noqa: PLC0415
-
-        conf_path = GLOBAL_SCRAPINGHUB_YML_PATH
     try:
         with Path(conf_path).open() as f:
             conf = yaml.safe_load(f) or {}
