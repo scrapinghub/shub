@@ -150,8 +150,8 @@ build
 
 This command uses the Dockerfile to build the image that's going to be deployed later.
 
-It reads the target images from the :ref:`scrapinghub.yml <configuration>` file.
-You should add a section called ``images`` on it using the following format:
+It reads the target image from the ``image`` setting of the
+:ref:`scrapinghub.yml <configuration>` file:
 
 .. code-block:: yaml
 
@@ -206,9 +206,10 @@ Increase the tool's verbosity.
 
 .. function:: -f/--file
 
-Use this option to pass a custom Dockerfile name (default is 'PATH/Dockerfile').
+Use this option to pass a custom Dockerfile name.
 
-**Default value**: ``Dockerfile``
+**Default value**: the ``dockerfile`` setting of the project in
+:file:`scrapinghub.yml`, or :file:`Dockerfile`
 
 **Example:**
 
@@ -337,18 +338,6 @@ Use provided apikey to authenticate in the Scrapy Cloud Docker registry.
 
 Use the Docker registry in insecure mode.
 
-.. function:: --async
-
-.. warning::
-
-    Deploy in asynchronous mode is deprecated.
-
-Make deploy asynchronous. When enabled, the tool will exit as soon as the deploy is started in background.
-You can then check the status of your deploy task periodically via the :ref:`check <commands-check>` command.
-
-**Default value**: ``False``
-
-
 .. function:: -v/--verbose
 
 Increase the tool's verbosity.
@@ -392,11 +381,7 @@ argument.
 check
 -----
 
-This command checks the status of your deployment and is useful when you do the deploy in asynchronous mode.
-
-.. warning::
-
-    Deploy in asynchronous mode is deprecated.
+This command checks the status of your deployment.
 
 By default, the ``check`` command will return results from the last deploy.
 
@@ -499,7 +484,13 @@ Options for init
 
 Define the Scrapy project where the settings are going to be read from.
 
-**Default value**: ``default`` from current folder's ``scrapy.cfg``.
+When given, the settings module is read from this entry of the ``[settings]``
+section of ``scrapy.cfg``, even if the ``SCRAPY_SETTINGS_MODULE`` environment
+variable is set.
+
+**Default value**: as in Scrapy, the ``SCRAPY_SETTINGS_MODULE`` environment
+variable if set, otherwise the ``SCRAPY_PROJECT`` environment variable (or
+``default``) looked up in the ``[settings]`` section of ``scrapy.cfg``.
 
 .. function:: --base-image <text>
 
@@ -538,8 +529,9 @@ Troubleshooting
 Image not found while deploying
 -------------------------------
 
-If you don't use default Scrapinghub repository - make sure the repository you set in your
-:ref:`scrapinghub.yml <configuration>` images section exists in the registry. Consider this example:
+If you don't use default Scrapinghub repository - make sure the repository you
+set in the ``image`` setting of your :ref:`scrapinghub.yml <configuration>`
+exists in the registry. Consider this example:
 
 .. code-block:: yaml
 

@@ -1,5 +1,11 @@
 repos:
+- repo: https://github.com/astral-sh/ruff-pre-commit
+  rev: v0.17.1
+  hooks:
+    - id: ruff-check
+      args: [ --fix ]
+    - id: ruff-format
 - repo: https://github.com/scrapy/sphinx-scrapy
-  rev: 0.7.1
+  rev: 0.15.0
   hooks:
     - id: sphinx-scrapy

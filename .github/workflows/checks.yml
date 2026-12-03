@@ -16,17 +16,17 @@ jobs:
         include:
         - python-version: 3
           env:
-            TOXENV: flake8
+            TOXENV: pre-commit
         # Keep in sync with pyproject.toml’s tool.sphinx-scrapy.python-version.
         - python-version: "3.13"
           env:
             TOXENV: docs
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
 
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
 
