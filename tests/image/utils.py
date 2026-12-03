@@ -4,6 +4,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from shub.image import utils as image_utils
+
 SH_CONFIG_FILE = """
 projects:
   dev:
@@ -63,3 +65,12 @@ def add_fake_dockerfile(tmpdir):
 def add_fake_setup_py(tmpdir):
     """Add fake setup.py for extract scripts tests"""
     Path(tmpdir, "setup.py").write_text(SH_SETUP_FILE)
+
+
+def with_docker_platform(kwargs):
+    """Add platform argument if shub selected one for Docker operations."""
+    call_kwargs = dict(kwargs)
+    docker_platform = image_utils.get_docker_platform()
+    if docker_platform:
+        call_kwargs["platform"] = docker_platform
+    return call_kwargs

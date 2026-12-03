@@ -81,7 +81,8 @@ def build_cmd(target, version, skip_tests, no_cache, build_arg, filename=None):
         )
     build_progress_cls = _LoggedBuildProgress if utils.is_verbose() else _BuildProgress
     click.echo(f"Building {image_name}.")
-    events = client.build(
+    events = utils.call_docker_with_platform(
+        client.build,
         path=project_dir,
         tag=image_name,
         decode=True,

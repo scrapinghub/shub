@@ -8,10 +8,13 @@ import pytest
 
 from shub.exceptions import BadConfigException, BadParameterException, NotFoundException
 from shub.image.utils import (
+    DOCKER_PLATFORM,
     STATUS_FILE_LOCATION,
+    call_docker_with_platform,
     format_image_name,
     get_credentials,
     get_docker_client,
+    get_docker_platform,
     get_image_registry,
     get_project_dir,
     load_status_url,
@@ -72,6 +75,34 @@ class ReleaseUtilsTest(TestCase):
             verify=str(Path("some-path", "ca.pem")),
             assert_hostname=False,
         )
+
+    def test_get_docker_platform(self):
+        with mock.patch("shub.image.utils.platform.machine", return_value="arm64"):
+            assert get_docker_platform() == DOCKER_PLATFORM
+
+        with mock.patch("shub.image.utils.platform.machine", return_value="aarch64"):
+            assert get_docker_platform() == DOCKER_PLATFORM
+
+        with mock.patch("shub.image.utils.platform.machine", return_value="x86_64"):
+            assert get_docker_platform() is None
+
+    def test_call_docker_with_platform(self):
+        callback = mock.Mock(return_value="ok")
+        with mock.patch(
+            "shub.image.utils.get_docker_platform", return_value="linux/amd64"
+        ):
+            assert call_docker_with_platform(callback, image="name") == "ok"
+        callback.assert_called_with(platform="linux/amd64", image="name")
+
+    def test_call_docker_with_platform_does_not_hide_unrelated_errors(self):
+        callback = mock.Mock(side_effect=TypeError("some other error"))
+        with (
+            mock.patch(
+                "shub.image.utils.get_docker_platform", return_value="linux/amd64"
+            ),
+            pytest.raises(TypeError),
+        ):
+            call_docker_with_platform(callback, image="name")
 
     def test_format_image_name(self):
         assert format_image_name("simple", "tag") == "simple:tag"
