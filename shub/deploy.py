@@ -130,6 +130,11 @@ def cli(
             conf=conf,
             from_head=from_head,
         )
+    elif egg:
+        raise BadParameterException(
+            "--egg cannot be used to deploy to a project that uses a custom "
+            "Docker image."
+        )
     elif image.startswith(SH_IMAGES_REGISTRY):
         upload_cmd(target, version)
     else:
