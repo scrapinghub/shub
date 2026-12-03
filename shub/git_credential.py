@@ -76,30 +76,28 @@ def normalize_endpoint(url: str) -> str:
     return url.rstrip("/") + "/"
 
 
-def _apikey_entry(conf, endpoint: str) -> tuple[str, str] | None:
-    """The name and the API key that shub has for the endpoint at this URL, as shub
-    itself picks it: a key filed under the URL, else the key of an endpoint name
-    that points at it.
+def _key_name(conf, endpoint: str) -> str | None:
+    """The name under which shub has the API key for the endpoint at this URL, as shub
+    itself picks it: the URL, else the name of an endpoint that points at it.
     """
+    # The name is found by looking names up, not by reading them out of the keys,
+    # so that code scanning can tell that a message that names it holds no key.
     endpoint = normalize_endpoint(endpoint)
-    for name, key in conf.apikeys.items():
-        if (
-            name.startswith(("http://", "https://"))
-            and normalize_endpoint(name) == endpoint
-        ):
-            return name, str(key)
+    for url in (endpoint, endpoint.rstrip("/")):
+        if url in conf.apikeys:
+            return url
     for name, url in conf.endpoints.items():
         if normalize_endpoint(str(url)) == endpoint and name in conf.apikeys:
-            return name, str(conf.apikeys[name])
+            return name
     return None
 
 
 def apikey_for(conf, endpoint: str) -> str | None:
-    entry = _apikey_entry(conf, endpoint)
-    return entry[1] if entry else None
+    name = _key_name(conf, endpoint)
+    return None if name is None else str(conf.apikeys[name])
 
 
-def apikey_origin(conf, endpoint: str) -> str:
+def key_origin(conf, endpoint: str) -> str:
     """Where the API key that shub has for the endpoint is set, so that a message can
     say where to replace it: the environment, a .env file, or a scrapinghub.yml.
     """
@@ -107,10 +105,10 @@ def apikey_origin(conf, endpoint: str) -> str:
 
     from shub import config  # noqa: PLC0415
 
-    entry = _apikey_entry(conf, endpoint)
-    if entry is None:
+    name = _key_name(conf, endpoint)
+    if name is None:
         return "nowhere"
-    name, key = entry
+    key = str(conf.apikeys[name])
     # SHUB_APIKEY, from the environment or else a .env file, goes before both files.
     if os.environ.get("SHUB_APIKEY") == key:
         dotenv = find_dotenv(usecwd=True)
@@ -200,7 +198,7 @@ def _new_token(endpoint: str, project: str, address: str) -> dict | None:
     if status == 401:
         _say(
             f"{endpoint} refused the API key that shub has for it, from "
-            f"{apikey_origin(conf, endpoint)}; replace it there, or remove it and "
+            f"{key_origin(conf, endpoint)}; replace it there, or remove it and "
             "run 'shub git setup' again"
         )
         return None

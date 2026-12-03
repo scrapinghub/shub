@@ -291,13 +291,14 @@ def test_apikey_for_picks_the_key_as_shub_does():
         == KEY
     )
     assert git_credential.apikey_for(_conf({ENDPOINT: KEY}), ENDPOINT) == KEY
+    assert git_credential.apikey_for(_conf({ENDPOINT[:-1]: KEY}), ENDPOINT) == KEY
     assert git_credential.apikey_for(_conf({ENDPOINT: KEY}), other) is None
     named = _conf({"default": "prod", "staging": KEY}, {"staging": ENDPOINT})
     assert git_credential.apikey_for(named, ENDPOINT) == KEY
     assert git_credential.apikey_for(named, other) is None
 
 
-def test_apikey_origin_says_where_the_key_is_set(tmp_path, monkeypatch):
+def test_key_origin_says_where_the_key_is_set(tmp_path, monkeypatch):
     home, repo = tmp_path / "home", tmp_path / "repo"
     home.mkdir()
     repo.mkdir()
@@ -310,7 +311,7 @@ def test_apikey_origin_says_where_the_key_is_set(tmp_path, monkeypatch):
     global_yml.write_text(yaml.safe_dump({"apikeys": {"default": KEY}}))
 
     def origin(endpoint="https://app.zyte.com/api/"):
-        return git_credential.apikey_origin(load_shub_config(), endpoint)
+        return git_credential.key_origin(load_shub_config(), endpoint)
 
     assert origin() == f"apikeys: default in {global_yml}"
     assert origin(ENDPOINT) == "nowhere"
