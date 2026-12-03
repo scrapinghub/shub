@@ -39,7 +39,7 @@ def cache_dir() -> Path:
     override = os.environ.get("SHUB_GIT_CACHE")
     if override:
         return Path(override)
-    if os.name == "nt":
+    if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     else:
         base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
@@ -76,9 +76,10 @@ def normalize_endpoint(url: str) -> str:
     return url.rstrip("/") + "/"
 
 
-def apikey_for(conf, endpoint: str) -> str | None:
-    """The API key shub has for the endpoint at this URL, as shub itself picks it: a
-    key filed under the URL, else the key of an endpoint name that points at it.
+def _apikey_entry(conf, endpoint: str) -> tuple[str, str] | None:
+    """The name and the API key that shub has for the endpoint at this URL, as shub
+    itself picks it: a key filed under the URL, else the key of an endpoint name
+    that points at it.
     """
     endpoint = normalize_endpoint(endpoint)
     for name, key in conf.apikeys.items():
@@ -86,11 +87,42 @@ def apikey_for(conf, endpoint: str) -> str | None:
             name.startswith(("http://", "https://"))
             and normalize_endpoint(name) == endpoint
         ):
-            return str(key)
+            return name, str(key)
     for name, url in conf.endpoints.items():
         if normalize_endpoint(str(url)) == endpoint and name in conf.apikeys:
-            return str(conf.apikeys[name])
+            return name, str(conf.apikeys[name])
     return None
+
+
+def apikey_for(conf, endpoint: str) -> str | None:
+    entry = _apikey_entry(conf, endpoint)
+    return entry[1] if entry else None
+
+
+def apikey_origin(conf, endpoint: str) -> str:
+    """Where the API key that shub has for the endpoint is set, so that a message can
+    say where to replace it: the environment, a .env file, or a scrapinghub.yml.
+    """
+    from dotenv import dotenv_values, find_dotenv  # noqa: PLC0415
+
+    from shub import config  # noqa: PLC0415
+
+    entry = _apikey_entry(conf, endpoint)
+    if entry is None:
+        return "nowhere"
+    name, key = entry
+    # SHUB_APIKEY, from the environment or else a .env file, goes before both files.
+    if os.environ.get("SHUB_APIKEY") == key:
+        dotenv = find_dotenv(usecwd=True)
+        if dotenv and dotenv_values(dotenv).get("SHUB_APIKEY") == key:
+            return f"SHUB_APIKEY in {dotenv}"
+        return "the SHUB_APIKEY environment variable"
+    global_conf = config.load_shub_config(load_local=False, load_env=False)
+    if str(global_conf.apikeys.get(name)) == key:
+        path = config.GLOBAL_SCRAPINGHUB_YML_PATH
+    else:
+        path = config.closest_file("scrapinghub.yml")
+    return f"apikeys: {name} in {path}"
 
 
 def _expiry(answer: dict, now: float) -> tuple[float, float | None]:
@@ -138,10 +170,11 @@ def _new_token(endpoint: str, project: str, address: str) -> dict | None:
     from shub.exceptions import ShubException  # noqa: PLC0415
 
     try:
-        key = apikey_for(load_shub_config(), endpoint)
+        conf = load_shub_config()
     except ShubException as e:
         _say(f"could not read shub's configuration: {e.format_message()}")
         return None
+    key = apikey_for(conf, endpoint)
     if not key:
         _say(f"no API key for {endpoint}; run 'shub git setup' again")
         return None
@@ -164,9 +197,14 @@ def _new_token(endpoint: str, project: str, address: str) -> dict | None:
     if status == 403 and not _key_is_known(endpoint, key):
         # Scrapy Cloud answers 403, not 401, to a key it does not know.
         status = 401
+    if status == 401:
+        _say(
+            f"{endpoint} refused the API key that shub has for it, from "
+            f"{apikey_origin(conf, endpoint)}; replace it there, or remove it and "
+            "run 'shub git setup' again"
+        )
+        return None
     reasons = {
-        401: f"the API key shub has for {endpoint} was refused; replace it in "
-        "~/.scrapinghub.yml, or remove it there and run 'shub git setup' again",
         403: f"no git access to project {project} with this API key: it takes a "
         "member who may change the project",
         404: f"project {project} has no repository yet, or this account cannot see it",

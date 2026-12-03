@@ -18,7 +18,7 @@ from shub.exceptions import (
     NotFoundException,
     SubcommandException,
 )
-from shub.git_credential import apikey_for, normalize_endpoint
+from shub.git_credential import apikey_for, apikey_origin, normalize_endpoint
 from shub.utils import update_yaml_dict
 
 HELP = """
@@ -133,8 +133,9 @@ def _ensure_apikey(conf, endpoint: str) -> None:
             return
         if not valid:
             raise InvalidAuthException(
-                f"{endpoint} refused the API key that shub has for it. Run 'shub "
-                "logout' and 'shub login', then this again."
+                f"{endpoint} refused the API key that shub has for it, from "
+                f"{apikey_origin(conf, endpoint)}. Replace it there, or remove it "
+                "and run this again to be asked for a new one."
             )
         return
     key = login._get_apikey(endpoint=endpoint)

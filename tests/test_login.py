@@ -147,7 +147,19 @@ def test_is_valid_apikey(status_code, expected, endpoint, expected_url):
     with patch("shub.login.requests.get") as mock_get:
         mock_get.return_value = Mock(status_code=status_code)
         assert login._is_valid_apikey("KEY", endpoint=endpoint) is expected
-    mock_get.assert_called_once_with(expected_url, params={"apikey": "KEY"})
+    mock_get.assert_called_once_with(expected_url, auth=("KEY", ""))
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "page"),
+    [
+        (None, "https://app.zyte.com/o/settings/apikey"),
+        ("not a URL", "https://app.zyte.com/o/settings/apikey"),
+        ("http://localhost:8000/api/", "http://localhost:8000/o/settings/apikey"),
+    ],
+)
+def test_apikey_page(endpoint, page):
+    assert login._apikey_page(endpoint) == page
 
 
 @patch("shub.login.GLOBAL_SCRAPINGHUB_YML_PATH", new=".scrapinghub.yml")

@@ -44,11 +44,10 @@ def cli():
 
 def _apikey_page(endpoint=None):
     """The dashboard page that shows the API key of an account at *endpoint*."""
-    for url in (endpoint, ShubConfig.DEFAULT_ENDPOINT):
-        parts = urlparse(url or "")
-        if parts.scheme in {"http", "https"} and parts.netloc:
-            return f"{parts.scheme}://{parts.netloc}/o/settings/apikey"
-    return None
+    parts = urlparse(endpoint or "")
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        parts = urlparse(ShubConfig.DEFAULT_ENDPOINT)
+    return f"{parts.scheme}://{parts.netloc}/o/settings/apikey"
 
 
 def _get_apikey(suggestion="", endpoint=None):
@@ -66,5 +65,6 @@ def _get_apikey(suggestion="", endpoint=None):
 def _is_valid_apikey(key, endpoint=None):
     endpoint = endpoint or ShubConfig.DEFAULT_ENDPOINT
     validate_api_key_endpoint = urljoin(endpoint, "v2/users/me")
-    r = requests.get(validate_api_key_endpoint, params={"apikey": key})  # noqa: S113
+    # The key as the user name, not in the URL, which servers and proxies log.
+    r = requests.get(validate_api_key_endpoint, auth=(key, ""))  # noqa: S113
     return r.status_code == 200

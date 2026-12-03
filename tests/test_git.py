@@ -1,7 +1,12 @@
 import io
 import json
+import os
+import runpy
+import shlex
+import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -10,7 +15,8 @@ import yaml
 from click.testing import CliRunner
 
 from shub import git, git_credential
-from shub.config import ShubConfig
+from shub.config import ShubConfig, load_shub_config
+from shub.exceptions import BadConfigException
 
 ENDPOINT = "https://dash.example/api/"
 GIT_URL = "https://git.example"
@@ -53,10 +59,14 @@ def helper(tmp_path, monkeypatch, capfdbinary):
 
         def __call__(self, operation, request=REQUEST, endpoint=ENDPOINT):
             argv = ["--endpoint", endpoint, operation] if endpoint else [operation]
+            if isinstance(self.conf, Exception):
+                load = mock.Mock(side_effect=self.conf)
+            else:
+                load = mock.Mock(return_value=self.conf)
             with (
                 mock.patch("requests.post", self.post),
                 mock.patch("requests.get", self.get),
-                mock.patch("shub.config.load_shub_config", return_value=self.conf),
+                mock.patch("shub.config.load_shub_config", load),
             ):
                 assert git_credential.run(argv, io.StringIO(request)) == 0
             out, err = capfdbinary.readouterr()
@@ -85,7 +95,8 @@ def test_the_token_is_kept_until_shortly_before_it_expires(helper, tmp_path):
     helper("get", request=REQUEST.replace(".git", ""))
     assert helper.post.call_count == 1
     (file,) = (tmp_path / "cache").iterdir()
-    assert file.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows has no Unix file modes
+        assert file.stat().st_mode & 0o777 == 0o600
     cached = json.loads(file.read_text())
     assert 49 * 60 < cached["until"] - time.time() <= 50 * 60
 
@@ -94,6 +105,48 @@ def test_the_token_is_kept_until_shortly_before_it_expires(helper, tmp_path):
     helper.post.return_value = _response(secret="token-2")
     answer, _ = helper("get")
     assert answer["password"] == "token-2"
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"secret": ""}'])
+def test_a_broken_cache_file_is_replaced(helper, tmp_path, content):
+    helper("get")
+    (file,) = (tmp_path / "cache").iterdir()
+    file.write_text(content)
+    helper.post.return_value = _response(secret="token-2")
+    assert helper("get")[0]["password"] == "token-2"
+
+
+def test_an_answer_without_an_expiry_is_kept_45_minutes(helper, tmp_path):
+    helper.post.return_value = _response(expires_at=None)
+    answer, _ = helper("get")
+    assert answer["password"] == "token-1"
+    assert "password_expiry_utc" not in answer
+    (file,) = (tmp_path / "cache").iterdir()
+    assert 44 * 60 < json.loads(file.read_text())["until"] - time.time() <= 45 * 60
+
+
+def test_a_token_that_cannot_be_kept_is_still_answered(helper, tmp_path, monkeypatch):
+    not_a_directory = tmp_path / "file"
+    not_a_directory.write_text("")
+    monkeypatch.setenv("SHUB_GIT_CACHE", str(not_a_directory / "cache"))
+    answer, err = helper("get")
+    assert answer["password"] == "token-1"
+    assert "could not keep the token for later" in err
+
+
+def test_the_cache_is_where_the_platform_keeps_caches(monkeypatch, tmp_path):
+    monkeypatch.delenv("SHUB_GIT_CACHE", raising=False)
+    tail = Path("shub", "git-credentials")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert git_credential.cache_dir() == tmp_path / tail
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert git_credential.cache_dir() == Path.home() / ".cache" / tail
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert git_credential.cache_dir() == tmp_path / tail
+    monkeypatch.delenv("LOCALAPPDATA")
+    assert git_credential.cache_dir() == Path.home() / "AppData" / "Local" / tail
 
 
 def test_erase_forgets_the_token_and_store_does_nothing(helper, tmp_path):
@@ -143,7 +196,7 @@ def test_what_is_not_a_project_repository_is_left_alone(helper, request_text, sa
 @pytest.mark.parametrize(
     ("status", "says"),
     [
-        (401, "was refused"),
+        (401, "refused the API key"),
         (403, "no git access to project 2"),
         (404, "has no repository yet"),
         (429, "too many git tokens"),
@@ -165,7 +218,10 @@ def test_a_403_for_a_key_scrapy_cloud_does_not_know_says_the_key_was_refused(hel
     helper.get.return_value = mock.Mock(status_code=403)
     answer, err = helper("get")
     assert answer == {}
-    assert f"the API key shub has for {ENDPOINT} was refused" in err
+    assert (
+        f"{ENDPOINT} refused the API key that shub has for it, from "
+        f"apikeys: {ENDPOINT} in "
+    ) in err
     assert "no git access to project" not in err
     (asked,) = helper.get.call_args_list
     assert asked.args == (f"{ENDPOINT}v2/users/me",)
@@ -193,6 +249,31 @@ def test_no_key_and_no_connection_are_said(helper):
     assert "could not reach" in helper("get")[1]
 
 
+def test_an_unreadable_configuration_is_said(helper):
+    helper.conf = BadConfigException("broken")
+    answer, err = helper("get")
+    assert answer == {}
+    assert "could not read shub's configuration: broken" in err
+    assert not helper.post.called
+
+
+def test_an_answer_without_a_token_is_said(helper):
+    helper.post.return_value.json.side_effect = ValueError()
+    assert "answered without a token" in helper("get")[1]
+    helper.post.return_value = _response(secret="")
+    assert "answered without a token" in helper("get")[1]
+
+
+# runpy warns that the module is imported already.
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_git_runs_the_module_as_a_program(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["git-credential-shub", "store"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(REQUEST))
+    with pytest.raises(SystemExit) as exit_:
+        runpy.run_module("shub.git_credential", run_name="__main__")
+    assert exit_.value.code == 0
+
+
 def test_without_an_endpoint_the_default_one_is_asked(helper):
     default = "https://app.zyte.com/api/"
     helper.conf = _conf({"default": KEY})
@@ -216,6 +297,61 @@ def test_apikey_for_picks_the_key_as_shub_does():
     assert git_credential.apikey_for(named, other) is None
 
 
+def test_apikey_origin_says_where_the_key_is_set(tmp_path, monkeypatch):
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    global_yml = home / ".scrapinghub.yml"
+    monkeypatch.setattr("shub.config.GLOBAL_SCRAPINGHUB_YML_PATH", str(global_yml))
+    # Set, then removed, so that monkeypatch also undoes what shub sets from .env.
+    monkeypatch.setenv("SHUB_APIKEY", "")
+    monkeypatch.delenv("SHUB_APIKEY")
+    monkeypatch.chdir(repo)
+    global_yml.write_text(yaml.safe_dump({"apikeys": {"default": KEY}}))
+
+    def origin(endpoint="https://app.zyte.com/api/"):
+        return git_credential.apikey_origin(load_shub_config(), endpoint)
+
+    assert origin() == f"apikeys: default in {global_yml}"
+    assert origin(ENDPOINT) == "nowhere"
+    (repo / "scrapinghub.yml").write_text(yaml.safe_dump({"apikeys": {ENDPOINT: KEY}}))
+    local_yml = Path.cwd() / "scrapinghub.yml"
+    assert origin(ENDPOINT) == f"apikeys: {ENDPOINT} in {local_yml}"
+    (repo / ".env").write_text(f"SHUB_APIKEY={2 * KEY}\n")
+    assert origin() == f"SHUB_APIKEY in {Path.cwd() / '.env'}"
+    monkeypatch.setenv("SHUB_APIKEY", 3 * KEY)
+    assert origin() == "the SHUB_APIKEY environment variable"
+
+
+def test_git_is_run_as_a_program_without_a_shell():
+    with mock.patch("subprocess.run") as run:
+        git._git("config", "--global", "a.b", "c")
+    run.assert_called_once_with(
+        ["git", "config", "--global", "a.b", "c"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_git_is_told_the_helper_by_its_full_path(tmp_path, monkeypatch):
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    scripts = scripts.resolve()
+    python = tmp_path / "python" / "python"
+    monkeypatch.setattr(sys, "argv", [str(scripts / "shub")])
+    monkeypatch.setattr(sys, "executable", str(python))
+    # Not installed next to shub: git runs it through shub's Python.
+    assert git._helper_command(ENDPOINT) == (
+        f"!{shlex.quote(python.as_posix())} -m shub.git_credential --endpoint {ENDPOINT}"
+    )
+    program = scripts / "git-credential-shub"
+    program.write_text("")
+    assert git._helper_command(ENDPOINT) == (
+        f"!{shlex.quote(program.as_posix())} --endpoint {ENDPOINT}"
+    )
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     """Run ``shub git setup`` with its own home; ``setup.git`` lists what it told git."""
@@ -228,17 +364,23 @@ def setup(tmp_path, monkeypatch):
 
     class Setup:
         git: list = []  # noqa: RUF012
-        valid = True
+        # the check of the key; return_value False refuses it
+        check = mock.Mock(return_value=True)
+        git_installed = True
+        git_fails = False
 
         def __call__(self, *args, user_input=None):
             def told(*git_args):
                 self.git.append(git_args)
+                if self.git_fails:
+                    return mock.Mock(returncode=1, stderr="cannot lock config")
                 return mock.Mock(returncode=0, stderr="")
 
+            which = "/usr/bin/git" if self.git_installed else None
             with (
                 mock.patch("shub.git._git", told),
-                mock.patch("shub.git.shutil.which", return_value="/usr/bin/git"),
-                mock.patch("shub.login._is_valid_apikey", return_value=self.valid),
+                mock.patch("shub.git.shutil.which", return_value=which),
+                mock.patch("shub.login._is_valid_apikey", self.check),
             ):
                 return CliRunner().invoke(git.cli, ["setup", *args], input=user_input)
 
@@ -293,13 +435,36 @@ def test_setup_takes_an_endpoint_by_its_name(setup):
     assert setup("--git-url", GIT_URL, "--endpoint", "nowhere").exit_code != 0
 
 
-def test_setup_with_a_refused_key_changes_nothing(setup):
+def test_setup_with_a_refused_key_changes_nothing(setup, tmp_path):
     setup.write({"apikeys": {"default": KEY}})
-    setup.valid = False
+    setup.check.return_value = False
     result = setup("--git-url", GIT_URL)
     assert result.exit_code != 0
     assert "refused the API key" in result.output
+    # where to replace it, not "shub login", which only knows the default endpoint
+    assert f"from apikeys: default in {tmp_path / '.scrapinghub.yml'}" in result.output
     assert setup.git == []
+
+
+def test_setup_goes_on_when_the_key_cannot_be_checked(setup):
+    setup.write({"apikeys": {"default": KEY}})
+    setup.check.side_effect = requests.ConnectionError()
+    result = setup("--git-url", GIT_URL)
+    assert result.exit_code == 0, result.output
+    assert "Could not reach https://app.zyte.com/api/ to check" in result.output
+    assert len(setup.git) == 3
+
+
+def test_setup_says_what_git_could_not_do(setup):
+    setup.write({"apikeys": {"default": KEY}})
+    setup.git_fails = True
+    result = setup("--git-url", GIT_URL)
+    assert result.exit_code != 0
+    assert "cannot lock config" in result.output
+    setup.git_installed = False
+    result = setup("--git-url", GIT_URL)
+    assert result.exit_code != 0
+    assert "git is not installed" in result.output
 
 
 @pytest.mark.parametrize("git_url", [None, "git.example", "https://me@git.example"])
