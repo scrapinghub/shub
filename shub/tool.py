@@ -64,6 +64,7 @@ commands = [
     "find_jobs",
     "jobs",
     "list_stacks",
+    "git",
 ]
 
 for command in commands:
