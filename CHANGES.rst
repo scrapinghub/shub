@@ -41,6 +41,18 @@ Changes
     argument), and ``--orderby``. It fails with an error, instead of listing
     no jobs, if the project does not exist or your account cannot access it.
 
+-   New ``shub git setup`` command, and the ``git-credential-shub`` program
+    that it tells git to use, so that plain git commands (clone, fetch, pull,
+    push) work on the repository of a Scrapy Cloud project with no token to
+    copy. It needs Scrapy Cloud support that is not generally available yet,
+    and the address of the git service must be given with ``--git-url`` or
+    ``SHUB_GIT_URL``.
+
+-   ``shub login`` no longer sends the API key in the URL (``?apikey=``) when
+    it checks the key: it sends it as the user name of the request, which
+    servers and proxies do not log. The prompt for the key now names the API
+    key page of the endpoint that the key is for.
+
 2.18.1 (2026-07-08)
 ===================
 

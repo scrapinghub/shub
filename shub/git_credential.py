@@ -7,13 +7,14 @@ expires. ``shub git setup`` tells git to use it; nobody runs it by hand.
 
 git starts this on every command that talks to the server, twice (to ask for a
 password, then to say whether it worked), so it is a program of its own instead of a
-``shub`` subcommand, and it imports the rest of shub only when it has to ask for a new
-token.
+``shub`` subcommand, and it imports only what a call needs: nothing to hear that a
+password worked, shub's configuration to know whose token to answer with, the rest to
+ask for a new token.
 """
 
 from __future__ import annotations
 
-import hashlib
+import hmac
 import json
 import os
 import re
@@ -46,8 +47,13 @@ def cache_dir() -> Path:
     return Path(base) / "shub" / "git-credentials"
 
 
-def _cache_file(endpoint: str, address: str) -> Path:
-    name = hashlib.sha256(f"{endpoint}\n{address}".encode()).hexdigest()[:32]
+def _cache_file(endpoint: str, address: str, key: str) -> Path:
+    """Where the token for a repository is kept: one file per repository and API key,
+    so that a token got with one key is never used in place of another key's.
+    """
+    # A keyed hash: the name says nothing about the key.
+    message = f"{endpoint}\n{address}".encode()
+    name = hmac.new(key.encode(), message, "sha256").hexdigest()[:32]
     return cache_dir() / f"{name}.json"
 
 
@@ -155,7 +161,45 @@ def _key_is_known(endpoint: str, key: str) -> bool:
     return response.status_code not in {401, 403}
 
 
-def _new_token(endpoint: str, project: str, address: str) -> dict | None:
+def _configured_key(endpoint: str, *, quiet: bool = False) -> tuple | None:
+    """shub's configuration, and the API key in it for the endpoint. None, with the
+    reason said unless *quiet*, when there is no key to use.
+    """
+    from shub.config import load_shub_config  # noqa: PLC0415
+    from shub.exceptions import ShubException  # noqa: PLC0415
+
+    try:
+        conf = load_shub_config()
+    except ShubException as e:
+        if not quiet:
+            _say(f"could not read shub's configuration: {e.format_message()}")
+        return None
+    key = apikey_for(conf, endpoint)
+    if not key:
+        if not quiet:
+            _say(f"no API key for {endpoint}; run 'shub git setup' again")
+        return None
+    return conf, key
+
+
+def _said(response) -> str:
+    """What Scrapy Cloud says about a refusal, as one short line of plain text to show.
+    Empty when it says nothing.
+    """
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(detail, str):
+        return ""
+    # Shown on a terminal: nothing but printable characters, and not much of them.
+    plain = "".join(c if c.isprintable() else " " for c in detail)
+    return " ".join(plain.split())[:200]
+
+
+def _new_token(
+    conf, key: str, endpoint: str, project: str, address: str
+) -> dict | None:
     """Ask Scrapy Cloud for a token to the project's repository. None, with the reason
     said, when there is none to have.
     """
@@ -163,19 +207,6 @@ def _new_token(endpoint: str, project: str, address: str) -> dict | None:
     from urllib.parse import urljoin  # noqa: PLC0415
 
     import requests  # noqa: PLC0415
-
-    from shub.config import load_shub_config  # noqa: PLC0415
-    from shub.exceptions import ShubException  # noqa: PLC0415
-
-    try:
-        conf = load_shub_config()
-    except ShubException as e:
-        _say(f"could not read shub's configuration: {e.format_message()}")
-        return None
-    key = apikey_for(conf, endpoint)
-    if not key:
-        _say(f"no API key for {endpoint}; run 'shub git setup' again")
-        return None
 
     url = urljoin(endpoint, f"projects/{project}/repo/credentials")
     try:
@@ -202,17 +233,23 @@ def _new_token(endpoint: str, project: str, address: str) -> dict | None:
             "run 'shub git setup' again"
         )
         return None
-    reasons = {
-        403: f"no git access to project {project} with this API key: it takes a "
-        "member who may change the project",
-        404: f"project {project} has no repository yet, or this account cannot see it",
-        429: f"too many git tokens are live for project {project}; try again later",
-    }
     if status != 200:
+        # A 403 has more than one cause, so what Scrapy Cloud says goes first.
+        said = _said(response)
+        says = f' (Scrapy Cloud says: "{said}")' if said else ""
+        reasons = {
+            403: f"no git access to project {project} with this API key{says}; a "
+            "member who can only read a project has none",
+            404: f"project {project} has no repository yet, or this account cannot "
+            "see it",
+            429: f"too many git tokens are live for project {project}: every machine "
+            "or container that has none kept asks for a new one, and each stays live "
+            "until it expires; try again later",
+        }
         _say(
             reasons.get(
                 status,
-                f"Scrapy Cloud answered {status} for project {project}",
+                f"Scrapy Cloud answered {status} for project {project}{says}",
             )
         )
         return None
@@ -262,6 +299,16 @@ def _answer(cached: dict) -> None:
     sys.stdout.buffer.flush()
 
 
+def _forget(file: Path, refused: str | None) -> None:
+    """git says that a token was refused, and which one. The token that is kept is
+    forgotten if it is that one, and the next command gets a new one. If another
+    command has replaced it since, the new token stays.
+    """
+    kept = _read_cache(file)
+    if kept is None or not refused or kept["secret"] == refused:
+        file.unlink(missing_ok=True)
+
+
 def run(argv: list[str], stdin) -> int:
     endpoint = None
     args = list(argv)
@@ -293,22 +340,30 @@ def run(argv: list[str], stdin) -> int:
         from shub.config import ShubConfig  # noqa: PLC0415
 
         endpoint = normalize_endpoint(ShubConfig.DEFAULT_ENDPOINT)
-    file = _cache_file(endpoint, address)
+    configured = _configured_key(endpoint, quiet=operation == "erase")
+    if configured is None:
+        return 0
+    conf, key = configured
+    file = _cache_file(endpoint, address, key)
 
     if operation == "erase":
-        # git says the token was refused: forget it, the next command gets a new one.
-        file.unlink(missing_ok=True)
+        _forget(file, request.get("password"))
         return 0
 
     cached = _read_cache(file)
     if cached is None:
-        cached = _new_token(endpoint, project, address)
+        cached = _new_token(conf, key, endpoint, project, address)
         if cached is None:
             return 0
         try:
             _write_cache(file, cached)
         except OSError as e:
-            _say(f"could not keep the token for later ({e})")
+            _say(
+                f"could not keep the token for later ({e}). Until it can be kept, "
+                "every git command asks Scrapy Cloud for a new token, and only a few "
+                "may be live for a project at a time; set SHUB_GIT_CACHE to a "
+                "directory that can be written"
+            )
     _answer(cached)
     return 0
 

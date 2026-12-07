@@ -23,6 +23,8 @@ GIT_URL = "https://git.example"
 ADDRESS = f"{GIT_URL}/org-1/project-2"
 KEY = 32 * "1"
 REQUEST = "protocol=https\nhost=git.example\npath=org-1/project-2.git\n\n"
+# What git says after a failed login: the same, with the token that was refused.
+REFUSED = REQUEST.rstrip("\n") + "\nusername=bot-2\npassword={}\n\n"
 
 
 def _conf(apikeys=None, endpoints=None):
@@ -132,6 +134,11 @@ def test_a_token_that_cannot_be_kept_is_still_answered(helper, tmp_path, monkeyp
     answer, err = helper("get")
     assert answer["password"] == "token-1"
     assert "could not keep the token for later" in err
+    # what it costs, and what to do about it
+    assert "every git command asks Scrapy Cloud for a new token" in err
+    assert "set SHUB_GIT_CACHE to a directory that can be written" in err
+    assert helper("get")[0]["password"] == "token-1"
+    assert helper.post.call_count == 2
 
 
 def test_the_cache_is_where_the_platform_keeps_caches(monkeypatch, tmp_path):
@@ -156,6 +163,54 @@ def test_erase_forgets_the_token_and_store_does_nothing(helper, tmp_path):
     assert helper("erase") == ({}, "")
     assert list((tmp_path / "cache").iterdir()) == []
     assert helper("erase") == ({}, "")
+    assert helper("erase", request="protocol=https\nhost=git.example\n") == ({}, "")
+
+
+def test_erase_forgets_only_the_token_that_was_refused(helper, tmp_path):
+    helper("get")
+    # git says which token was refused. Another command has got a new one since.
+    assert helper("erase", request=REFUSED.format("token-0")) == ({}, "")
+    assert len(list((tmp_path / "cache").iterdir())) == 1
+    assert helper("get")[0]["password"] == "token-1"
+    assert helper.post.call_count == 1
+    assert helper("erase", request=REFUSED.format("token-1")) == ({}, "")
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_erase_forgets_a_token_that_is_of_no_use_anyway(helper, tmp_path):
+    helper("get")
+    (file,) = (tmp_path / "cache").iterdir()
+    cached = json.loads(file.read_text())
+    cached["until"] = time.time() - 1
+    file.write_text(json.dumps(cached))
+    helper("erase", request=REFUSED.format("token-0"))
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_erase_without_a_key_says_and_does_nothing(helper, tmp_path):
+    helper("get")
+    helper.conf = _conf()
+    assert helper("erase") == ({}, "")
+    helper.conf = BadConfigException("broken")
+    assert helper("erase") == ({}, "")
+    assert len(list((tmp_path / "cache").iterdir())) == 1
+
+
+def test_each_api_key_has_its_own_token(helper, tmp_path):
+    other = _conf({ENDPOINT: 32 * "2"})
+    assert helper("get")[0]["password"] == "token-1"
+    # Another key, as after logging in as someone else or in a project with a key of
+    # its own: not the token that the first key got.
+    mine, helper.conf = helper.conf, other
+    helper.post.return_value = _response(secret="token-2")
+    assert helper("get")[0]["password"] == "token-2"
+    assert helper.post.call_args.kwargs["auth"] == (32 * "2", "")
+    helper.conf = mine
+    assert helper("get")[0]["password"] == "token-1"
+    assert helper.post.call_count == 2
+    names = [file.name for file in (tmp_path / "cache").iterdir()]
+    assert len(names) == 2
+    assert not any(KEY in name or 32 * "2" in name for name in names)
 
 
 def test_each_repository_has_its_own_token(helper):
@@ -173,7 +228,7 @@ def test_a_member_who_can_only_read_gets_no_token(helper):
     helper.post.return_value = _response(403)
     answer, err = helper("get")
     assert answer == {}
-    assert "it takes a member who may change the project" in err
+    assert "a member who can only read a project has none" in err
     asked = [c.kwargs["json"]["capabilities"] for c in helper.post.call_args_list]
     assert asked == [["push"]]
 
@@ -210,6 +265,47 @@ def test_a_refusal_is_said_and_nothing_is_answered(helper, tmp_path, status, say
     assert answer == {}
     assert says in err
     assert not (tmp_path / "cache").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "says"),
+    [
+        (
+            403,
+            "This repository is elsewhere.",
+            (
+                "no git access to project 2 with this API key "
+                '(Scrapy Cloud says: "This repository is elsewhere."); a member'
+            ),
+        ),
+        (
+            503,
+            "The git service is down.",
+            'answered 503 for project 2 (Scrapy Cloud says: "The git service is down.")',
+        ),
+        # one line of plain text, whatever the answer holds
+        (403, "no\x1b[2Jaccess\r\n  here", '(Scrapy Cloud says: "no [2Jaccess here")'),
+        (403, 300 * "a", f'(Scrapy Cloud says: "{200 * "a"}")'),
+        (403, "", "with this API key; a member"),
+        (403, ["a list"], "with this API key; a member"),
+        # what the helper says about these is enough
+        (404, "Not found.", "cannot see it\n"),
+        (429, "Too many.", "try again later\n"),
+    ],
+)
+def test_a_refusal_says_what_scrapy_cloud_says_about_it(helper, status, detail, says):
+    helper.post.return_value = _response(status, detail=detail)
+    answer, err = helper("get")
+    assert answer == {}
+    assert says in err
+    assert len(err.splitlines()) == 1
+
+
+def test_a_refusal_that_is_not_json_is_said_by_its_status(helper):
+    for body in (ValueError(), ["not", "a", "dict"]):
+        helper.post.return_value = _response(500)
+        helper.post.return_value.json = mock.Mock(side_effect=[body])
+        assert helper("get")[1] == "shub git: Scrapy Cloud answered 500 for project 2\n"
 
 
 def test_a_403_for_a_key_scrapy_cloud_does_not_know_says_the_key_was_refused(helper):

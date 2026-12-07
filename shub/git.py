@@ -41,6 +41,10 @@ passwords. shub answers with a short-lived token for the one repository git
 asked about, which it gets with your API key. If you are not logged in yet, you
 are asked for the API key, as in 'shub login'.
 
+git is told where this shub is installed. Run the setup again after installing
+shub somewhere else, for example in a new virtual environment or for another
+Python: until then git finds nothing to ask, and asks you for a password.
+
 Use --remove to undo it.
 """
 
