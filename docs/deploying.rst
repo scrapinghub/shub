@@ -127,7 +127,7 @@ If you declare your dependencies in :file:`setup.py` (``install_requires``) or
 in the ``[project]`` table of a :file:`pyproject.toml` file without a
 ``[tool.poetry]`` table (``dependencies``), you can specify that file instead:
 
-.. versionadded:: VERSION
+.. versionadded:: 2.19.0
 
 .. code-block:: yaml
     :caption: :file:`scrapinghub.yml`
