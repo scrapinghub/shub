@@ -4,6 +4,7 @@ import os
 import runpy
 import shlex
 import sys
+import sysconfig
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from click.testing import CliRunner
 
 from shub import git, git_credential
 from shub.config import ShubConfig, load_shub_config
-from shub.exceptions import BadConfigException
+from shub.exceptions import BadConfigException, NotFoundException
 
 ENDPOINT = "https://dash.example/api/"
 GIT_URL = "https://git.example"
@@ -141,6 +142,47 @@ def test_a_token_that_cannot_be_kept_is_still_answered(helper, tmp_path, monkeyp
     assert helper.post.call_count == 2
 
 
+def test_nothing_but_the_token_file_is_left_in_the_cache(helper, tmp_path):
+    helper("get")
+    (file,) = (tmp_path / "cache").iterdir()
+    assert file.suffix == ".json"
+    # also when the file cannot be put in place
+    helper("erase")
+    with mock.patch.object(Path, "replace", side_effect=OSError("no room")):
+        answer, err = helper("get")
+    assert answer["password"] == "token-1"
+    assert "could not keep the token for later (no room)" in err
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix owners and modes")
+def test_the_cache_directory_is_made_the_users_alone(helper, tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(0o777)
+    assert helper("get")[1] == ""
+    assert cache.stat().st_mode & 0o777 == 0o700
+    # a directory of somebody else is not written to
+    helper("erase")
+    mine = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: mine + 1)
+    answer, err = helper("get")
+    assert answer["password"] == "token-1"
+    assert (
+        f"could not keep the token for later ({cache} belongs to another user)" in err
+    )
+    assert list(cache.iterdir()) == []
+
+
+def test_where_there_are_no_unix_owners_the_cache_directory_is_left_as_it_is(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delattr(os, "getuid", raising=False)
+    with mock.patch.object(Path, "stat") as stat:
+        git_credential._keep_private(tmp_path)
+    assert not stat.called
+
+
 def test_the_cache_is_where_the_platform_keeps_caches(monkeypatch, tmp_path):
     monkeypatch.delenv("SHUB_GIT_CACHE", raising=False)
     tail = Path("shub", "git-credentials")
@@ -175,6 +217,16 @@ def test_erase_forgets_only_the_token_that_was_refused(helper, tmp_path):
     assert helper.post.call_count == 1
     assert helper("erase", request=REFUSED.format("token-1")) == ({}, "")
     assert list((tmp_path / "cache").iterdir()) == []
+
+
+def test_erase_for_another_address_leaves_the_token(helper, tmp_path):
+    helper("get")
+    elsewhere = REFUSED.format("token-1").replace("git.example", "evil.example")
+    assert helper("erase", request=elsewhere) == ({}, "")
+    assert helper("erase", request=elsewhere.replace("org-1", "org-9")) == ({}, "")
+    assert len(list((tmp_path / "cache").iterdir())) == 1
+    assert helper("get")[0]["password"] == "token-1"
+    assert helper.post.call_count == 1
 
 
 def test_erase_forgets_a_token_that_is_of_no_use_anyway(helper, tmp_path):
@@ -333,7 +385,57 @@ def test_a_token_goes_only_to_the_repositorys_own_address(helper):
     request = REQUEST.replace("git.example", "evil.example")
     answer, err = helper("get", request=request)
     assert answer == {}
-    assert "not at https://evil.example/org-1/project-2" in err
+    assert err == (
+        "shub git: project 2 lives at https://git.example/org-1/project-2, "
+        "not at https://evil.example/org-1/project-2\n"
+    )
+
+
+def test_a_wrong_address_costs_one_token_which_the_right_address_uses(helper):
+    # the right project under a wrong organization, as often as one likes
+    for org in ("org-7", "org-8", "org-7"):
+        answer, err = helper("get", request=REQUEST.replace("org-1", org))
+        assert answer == {}
+        assert f"not at https://git.example/{org}/project-2" in err
+    assert helper.post.call_count == 1
+    assert helper("get")[0]["password"] == "token-1"
+    assert helper.post.call_count == 1
+
+
+def test_an_answer_without_the_repositorys_address_gives_no_token(helper):
+    helper.post.return_value = _response(remote_url=None)
+    answer, err = helper("get")
+    assert answer == {}
+    assert "project 2 lives at an unknown address, not at" in err
+
+
+def test_an_address_is_shown_as_plain_text(helper):
+    helper.post.return_value = _response(
+        remote_url="https://git.example/\x1b[2Jx\n.git"
+    )
+    answer, err = helper("get")
+    assert answer == {}
+    assert err.startswith("shub git: project 2 lives at https://git.example/ [2Jx, not")
+    assert len(err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"secret": "token-1\nhost=evil.example"},
+        {"username": "bot-2\nquit=1"},
+        {"secret": "token\x00"},
+        {"username": "bot\r"},
+    ],
+)
+def test_a_token_that_would_tell_git_more_than_a_token_is_not_passed_on(
+    helper, tmp_path, fields
+):
+    helper.post.return_value = _response(**fields)
+    answer, err = helper("get")
+    assert answer == {}
+    assert err == "shub git: Scrapy Cloud answered with a token that git cannot take\n"
+    assert not (tmp_path / "cache").exists()
 
 
 def test_no_key_and_no_connection_are_said(helper):
@@ -431,21 +533,45 @@ def test_git_is_run_as_a_program_without_a_shell():
     )
 
 
-def test_git_is_told_the_helper_by_its_full_path(tmp_path, monkeypatch):
-    scripts = tmp_path / "bin"
-    scripts.mkdir()
-    scripts = scripts.resolve()
-    python = tmp_path / "python" / "python"
-    monkeypatch.setattr(sys, "argv", [str(scripts / "shub")])
-    monkeypatch.setattr(sys, "executable", str(python))
-    # Not installed next to shub: git runs it through shub's Python.
-    assert git._helper_command(ENDPOINT) == (
-        f"!{shlex.quote(python.as_posix())} -m shub.git_credential --endpoint {ENDPOINT}"
+def test_the_helper_program_is_looked_for_where_shub_is_installed(
+    tmp_path, monkeypatch
+):
+    places = [tmp_path / name for name in ("shub", "python", "scripts", "user")]
+    for place in places:
+        place.mkdir()
+    places = [place.resolve() for place in places]
+    monkeypatch.setattr(sys, "argv", [str(places[0] / "shub")])
+    monkeypatch.setattr(sys, "executable", str(places[1] / "python"))
+    schemes = {
+        sysconfig.get_default_scheme(): places[2],
+        sysconfig.get_preferred_scheme("user"): places[3],
+    }
+    monkeypatch.setattr(
+        sysconfig, "get_path", lambda name, scheme: str(schemes[scheme])
     )
-    program = scripts / "git-credential-shub"
-    program.write_text("")
-    assert git._helper_command(ENDPOINT) == (
-        f"!{shlex.quote(program.as_posix())} --endpoint {ENDPOINT}"
+    assert git._script_directories() == places
+
+    # Found nowhere: there is no other way to run it, and setup says so.
+    with pytest.raises(NotFoundException, match="Could not find the git-credential"):
+        git._helper_program()
+    # the first place that has it, under the name that Windows gives it too
+    for place, filename in zip(
+        reversed(places),
+        ("git-credential-shub", "git-credential-shub.exe") * 2,
+        strict=True,
+    ):
+        (place / filename).write_text("")
+        assert git._helper_program() == place / filename
+
+
+def test_git_is_told_the_helper_by_its_full_path():
+    program = Path("/opt/my tools/bin/git-credential-shub")
+    assert git._helper_command(program, ENDPOINT) == (
+        f"!'/opt/my tools/bin/git-credential-shub' --endpoint {ENDPOINT}"
+    )
+    # nothing of an endpoint is left to the shell that git runs it in
+    assert git._helper_command(program, "https://x/$(id)/").endswith(
+        " --endpoint 'https://x/$(id)/'"
     )
 
 
@@ -458,8 +584,12 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.delenv("SHUB_APIKEY", raising=False)
     monkeypatch.delenv("SHUB_GIT_URL", raising=False)
     monkeypatch.chdir(tmp_path)
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    (scripts / "git-credential-shub").write_text("")
 
     class Setup:
+        program = scripts / "git-credential-shub"
         git: list = []  # noqa: RUF012
         # the check of the key; return_value False refuses it
         check = mock.Mock(return_value=True)
@@ -476,6 +606,7 @@ def setup(tmp_path, monkeypatch):
             which = "/usr/bin/git" if self.git_installed else None
             with (
                 mock.patch("shub.git._git", told),
+                mock.patch("shub.git._script_directories", return_value=[scripts]),
                 mock.patch("shub.git.shutil.which", return_value=which),
                 mock.patch("shub.login._is_valid_apikey", self.check),
             ):
@@ -498,10 +629,51 @@ def test_setup_with_a_key_tells_git_and_asks_nothing(setup):
     reset, add, path = setup.git
     assert reset == ("config", "--global", "--replace-all", f"{section}.helper", "")
     assert add[:4] == ("config", "--global", "--add", f"{section}.helper")
-    assert add[4].startswith("!")
-    assert add[4].endswith(" --endpoint https://app.zyte.com/api/")
+    program = shlex.quote(setup.program.as_posix())
+    assert add[4] == f"!{program} --endpoint https://app.zyte.com/api/"
     assert path == ("config", "--global", f"{section}.useHttpPath", "true")
     assert setup.read() == {"apikeys": {"default": KEY}}
+    # what git was tied to
+    assert result.output.splitlines()[-1] == (
+        f"It asks {setup.program}, which gets tokens from https://app.zyte.com/api/ "
+        "(shub's default)."
+    )
+
+
+def test_setup_says_where_the_endpoint_is_set(setup, tmp_path):
+    def says(*args):
+        result = setup("--git-url", GIT_URL, *args)
+        assert result.exit_code == 0, result.output
+        return result.output.splitlines()[-1].split("which gets tokens from ")[1]
+
+    global_yml = tmp_path / ".scrapinghub.yml"
+    setup.write(
+        {
+            "apikeys": {"default": KEY, "staging": KEY},
+            "endpoints": {"staging": ENDPOINT},
+        }
+    )
+    assert says("--endpoint", ENDPOINT) == f"{ENDPOINT} (given with --endpoint)."
+    assert says("--endpoint", "staging") == (
+        f"{ENDPOINT} (endpoint 'staging' in {global_yml})."
+    )
+    # a scrapinghub.yml of the directory that setup runs in decides too
+    other = "https://other.example/api/"
+    local_yml = Path.cwd() / "scrapinghub.yml"
+    local_yml.write_text(
+        yaml.safe_dump({"endpoints": {"default": other}, "apikeys": {other: KEY}})
+    )
+    assert says() == f"{other} (endpoint 'default' in {local_yml})."
+
+
+def test_setup_without_the_helper_program_changes_nothing(setup):
+    setup.write({"apikeys": {"default": KEY}})
+    setup.program.unlink()
+    result = setup("--git-url", GIT_URL)
+    assert result.exit_code != 0
+    assert "Could not find the git-credential-shub program" in result.output
+    assert not setup.check.called
+    assert setup.git == []
 
 
 def test_setup_without_a_key_asks_and_saves_it_as_login_does(setup):

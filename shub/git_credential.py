@@ -47,12 +47,12 @@ def cache_dir() -> Path:
     return Path(base) / "shub" / "git-credentials"
 
 
-def _cache_file(endpoint: str, address: str, key: str) -> Path:
-    """Where the token for a repository is kept: one file per repository and API key,
-    so that a token got with one key is never used in place of another key's.
+def _cache_file(endpoint: str, project: str, key: str) -> Path:
+    """Where the token for a project's repository is kept: one file per project and
+    API key, so that a token got with one key is never used in place of another key's.
     """
     # A keyed hash: the name says nothing about the key.
-    message = f"{endpoint}\n{address}".encode()
+    message = f"{endpoint}\n{project}".encode()
     name = hmac.new(key.encode(), message, "sha256").hexdigest()[:32]
     return cache_dir() / f"{name}.json"
 
@@ -69,13 +69,36 @@ def _read_cache(file: Path) -> dict | None:
     return cached
 
 
+def _keep_private(directory: Path) -> None:
+    """Make sure that the cache directory is the user's alone, as it is when the
+    helper makes it: nobody else may put files where tokens are written.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return  # Windows: no Unix owners and modes, the folder is the user's own
+    status = directory.stat()
+    if status.st_uid != getuid():
+        raise PermissionError(f"{directory} belongs to another user")
+    if status.st_mode & 0o077:
+        directory.chmod(0o700)
+
+
 def _write_cache(file: Path, cached: dict) -> None:
-    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = file.with_name(f"{file.name}.{os.getpid()}")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(cached, f)
-    temporary.replace(file)
+    import tempfile  # noqa: PLC0415
+
+    directory = file.parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _keep_private(directory)
+    # Written next to the file under a name that nobody can tell beforehand, in a
+    # file that must not exist yet, readable by the user only; then put in place in
+    # one step, so that no command reads half a file.
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=f"{file.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cached, f)
+        Path(temporary).replace(file)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def normalize_endpoint(url: str) -> str:
@@ -182,26 +205,26 @@ def _configured_key(endpoint: str, *, quiet: bool = False) -> tuple | None:
     return conf, key
 
 
-def _said(response) -> str:
-    """What Scrapy Cloud says about a refusal, as one short line of plain text to show.
-    Empty when it says nothing.
+def _plain(text: str) -> str:
+    """Text that comes from elsewhere, as one short line that is safe to show on a
+    terminal: nothing but printable characters, and not much of them.
     """
+    plain = "".join(c if c.isprintable() else " " for c in text)
+    return " ".join(plain.split())[:200]
+
+
+def _said(response) -> str:
+    """What Scrapy Cloud says about a refusal, to show. Empty when it says nothing."""
     try:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         return ""
-    if not isinstance(detail, str):
-        return ""
-    # Shown on a terminal: nothing but printable characters, and not much of them.
-    plain = "".join(c if c.isprintable() else " " for c in detail)
-    return " ".join(plain.split())[:200]
+    return _plain(detail) if isinstance(detail, str) else ""
 
 
-def _new_token(
-    conf, key: str, endpoint: str, project: str, address: str
-) -> dict | None:
-    """Ask Scrapy Cloud for a token to the project's repository. None, with the reason
-    said, when there is none to have.
+def _new_token(conf, key: str, endpoint: str, project: str) -> dict | None:
+    """Ask Scrapy Cloud for a token to the project's repository, and for the address
+    of that repository. None, with the reason said, when there is none to have.
     """
     # Imported here: a command that finds its token in the cache does not pay for them.
     from urllib.parse import urljoin  # noqa: PLC0415
@@ -260,20 +283,21 @@ def _new_token(
     if not isinstance(answer, dict) or not answer.get("secret"):
         _say("Scrapy Cloud answered without a token")
         return None
-    # Only the repository's own address gets its token, whatever address git asked for.
-    remote = str(answer.get("remote_url") or "")
-    if remote.removesuffix(".git") != address:
-        _say(
-            f"project {project} lives at {remote or 'an unknown address'}, not at {address}"
-        )
+    username, secret = str(answer.get("username") or "zyte"), str(answer["secret"])
+    # git reads the answer line by line: a name or token that holds a line end, or
+    # anything else that is not printable, would tell git more than a name and a token.
+    if not (username.isprintable() and secret.isprintable()):
+        _say("Scrapy Cloud answered with a token that git cannot take")
         return None
     now = time.time()
     until, expires = _expiry(answer, now)
     return {
-        "username": str(answer.get("username") or "zyte"),
-        "secret": str(answer["secret"]),
+        "username": username,
+        "secret": secret,
         "until": until,
         "expires": expires,
+        # Where the repository is: the token goes nowhere else.
+        "address": str(answer.get("remote_url") or "").removesuffix(".git"),
     }
 
 
@@ -299,14 +323,42 @@ def _answer(cached: dict) -> None:
     sys.stdout.buffer.flush()
 
 
-def _forget(file: Path, refused: str | None) -> None:
-    """git says that a token was refused, and which one. The token that is kept is
-    forgotten if it is that one, and the next command gets a new one. If another
-    command has replaced it since, the new token stays.
+def _forget(file: Path, address: str, refused: str | None) -> None:
+    """git says that a token was refused at an address, and which token. The token
+    that is kept is forgotten if it is that one, and the next command gets a new one.
+    If another command has replaced it since, the new token stays.
     """
     kept = _read_cache(file)
-    if kept is None or not refused or kept["secret"] == refused:
-        file.unlink(missing_ok=True)
+    if kept is not None:
+        if kept.get("address") != address:
+            return  # kept for the repository's own address, not for this one
+        if refused and kept["secret"] != refused:
+            return
+    file.unlink(missing_ok=True)
+
+
+def _kept_or_new_token(
+    conf, key: str, endpoint: str, project: str, file: Path
+) -> dict | None:
+    """The token that is kept for the project, or else a new one, which is then kept.
+    None, with the reason said, when there is none to have.
+    """
+    cached = _read_cache(file)
+    if cached is not None:
+        return cached
+    cached = _new_token(conf, key, endpoint, project)
+    if cached is None:
+        return None
+    try:
+        _write_cache(file, cached)
+    except OSError as e:
+        _say(
+            f"could not keep the token for later ({e}). Until it can be kept, "
+            "every git command asks Scrapy Cloud for a new token, and only a few "
+            "may be live for a project at a time; set SHUB_GIT_CACHE to a "
+            "directory that can be written"
+        )
+    return cached
 
 
 def run(argv: list[str], stdin) -> int:
@@ -344,26 +396,25 @@ def run(argv: list[str], stdin) -> int:
     if configured is None:
         return 0
     conf, key = configured
-    file = _cache_file(endpoint, address, key)
+    file = _cache_file(endpoint, project, key)
 
     if operation == "erase":
-        _forget(file, request.get("password"))
+        _forget(file, address, request.get("password"))
         return 0
 
-    cached = _read_cache(file)
+    cached = _kept_or_new_token(conf, key, endpoint, project, file)
     if cached is None:
-        cached = _new_token(conf, key, endpoint, project, address)
-        if cached is None:
-            return 0
-        try:
-            _write_cache(file, cached)
-        except OSError as e:
-            _say(
-                f"could not keep the token for later ({e}). Until it can be kept, "
-                "every git command asks Scrapy Cloud for a new token, and only a few "
-                "may be live for a project at a time; set SHUB_GIT_CACHE to a "
-                "directory that can be written"
-            )
+        return 0
+    # Only the repository's own address gets its token, whatever address git asked
+    # about. The token is kept all the same: asking about a wrong address again
+    # costs no new token, and the right address uses the one that is there.
+    lives_at = str(cached.get("address") or "")
+    if lives_at != address:
+        _say(
+            f"project {project} lives at {_plain(lives_at) or 'an unknown address'}, "
+            f"not at {_plain(address)}"
+        )
+        return 0
     _answer(cached)
     return 0
 
