@@ -45,7 +45,7 @@ REQUEST_FILES_SIZE_LIMIT = 50 * 1024 * 1024 - 5 * 1024
 # Stack set in newly generated scrapinghub.yml files if the latest one cannot
 # be fetched, e.g. while offline. Every release sets it to the latest stack,
 # see utils/update_fallback_stack.py.
-FALLBACK_SCRAPY_STACK = "scrapy:2.18-20260824"
+FALLBACK_SCRAPY_STACK = "scrapy:2.18-20261026"
 
 _SETUP_PY_TEMPLATE = """\
 # Automatically created by: shub deploy

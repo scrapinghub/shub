@@ -1,4 +1,4 @@
-__version__ = "2.18.1"
+__version__ = "2.19.0"
 
 
 # Links to documentation to use over the project sources

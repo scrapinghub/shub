@@ -2,7 +2,7 @@
 Changes
 =======
 
-2.19.0 (unreleased)
+2.19.0 (2026-12-08)
 ===================
 
 -   Backward-incompatible changes:
