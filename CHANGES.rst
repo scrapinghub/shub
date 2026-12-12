@@ -2,7 +2,7 @@
 Changes
 =======
 
-2.19.1 (unreleased)
+2.19.1 (2026-12-12)
 ===================
 
 -   Reverted a 2.19.0 change that made ``shub deploy`` and ``shub build-egg``
