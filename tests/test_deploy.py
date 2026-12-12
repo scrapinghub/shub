@@ -333,7 +333,7 @@ class DeployTest(AssertInvokeRaisesMixin, unittest.TestCase):
             self.assertInvokeRaises(DeployRequestTooLargeException, deploy.cli)
 
 
-class GitFilteredBuildTest(unittest.TestCase):
+class GitRepoDeployTest(unittest.TestCase):
     def setUp(self):
         self.runner = CliRunner()
         self.conf = mock_conf(self, "shub.deploy.load_shub_config")

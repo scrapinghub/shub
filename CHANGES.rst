@@ -2,6 +2,16 @@
 Changes
 =======
 
+2.19.1 (unreleased)
+===================
+
+-   Reverted a 2.19.0 change that made ``shub deploy`` and ``shub build-egg``
+    leave out files that git considers ignored when building the egg. It
+    silently broke projects that rely on gitignored files being deployed,
+    e.g. files with secrets. The egg is once again built from the working
+    directory as-is. To build the egg only from the files committed to git
+    ``HEAD``, use ``--from-head``.
+
 2.19.0 (2026-12-08)
 ===================
 

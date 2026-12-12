@@ -41,14 +41,6 @@ deploy the libraries your project depends on, see :ref:`deploying-dependencies`
 for that. Unlike ``shub deploy``, it does not need a target or an API key,
 because it does not talk to Scrapy Cloud.
 
-If your project is inside a git repository, the egg is built from a copy of
-the working directory that leaves out anything git considers ignored (e.g.
-via ``.gitignore``), so build artifacts, local secrets, and stray
-virtualenvs don't end up in the deploy. Uncommitted changes to tracked
-files, and new untracked files that aren't gitignored, are still included.
-Projects that aren't inside a git repository deploy the working directory
-as-is, unchanged from before.
-
 To deploy only the files committed to git ``HEAD``, leaving out uncommitted
 changes and untracked files, use ``--from-head``::
 

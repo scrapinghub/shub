@@ -55,11 +55,8 @@ To build an egg without deploying it, use `shub build-egg`:
 
     shub build-egg egg_name
 
-If the project is inside a git repository, the egg is built from a copy of
-the working directory that leaves out anything git considers ignored (e.g.
-via .gitignore), so build artifacts, local secrets, and stray virtualenvs
-don't end up in the deploy. Uncommitted changes to tracked files are still
-included. To deploy only what is committed, use:
+To deploy only the files committed to git HEAD, leaving out uncommitted
+changes and untracked files, use:
 
     shub deploy --from-head
 """
