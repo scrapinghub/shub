@@ -28,19 +28,17 @@ class BuildProjectEggTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-    def test_build_egg_excludes_gitignored_files(self):
+    def test_build_egg_includes_gitignored_files(self):
+        # Projects rely on gitignored files, e.g. ones with secrets, being
+        # deployed.
         with self.runner.isolated_filesystem():
             make_git_project()
-            # A module of the project package, which an unfiltered build
-            # would include
             with Path("project", "ignored.py").open("w") as f:
                 f.write("SECRET = 1\n")
             names = self._egg_names(*build_egg.build_project_egg())
-        assert not any("ignored" in n for n in names)
+        assert any("ignored" in n for n in names)
 
     def test_build_egg_includes_uncommitted_tracked_changes(self):
-        # A gitignore-filtered build should still deploy whatever is
-        # currently on disk for tracked files, not just the last commit.
         with self.runner.isolated_filesystem():
             make_git_project()
             with Path("project", "__init__.py").open("w") as f:
@@ -62,18 +60,7 @@ class BuildProjectEggTest(unittest.TestCase):
             names = self._egg_names(*build_egg.build_project_egg())
         assert any("extra" in n for n in names)
 
-    def test_build_egg_skips_tracked_file_deleted_on_disk(self):
-        # A file staged for deletion (removed from disk, but the removal not
-        # yet committed) still shows up in `git ls-files --cached`; it should
-        # simply be skipped rather than crash the build.
-        with self.runner.isolated_filesystem():
-            make_git_project()
-            Path("project", "__init__.py").unlink()
-            egg, tmpdir = build_egg.build_project_egg()
-            shutil.rmtree(tmpdir, ignore_errors=True)
-        assert egg.endswith(".egg")
-
-    def test_build_egg_falls_back_without_git_repo(self):
+    def test_build_egg_without_git_repo(self):
         with self.runner.isolated_filesystem():
             with Path("scrapy.cfg").open("w") as f:
                 f.write(VALID_SCRAPY_CFG)
@@ -185,7 +172,7 @@ class BuildEggCommandTest(AssertInvokeRaisesMixin, unittest.TestCase):
             with zipfile.ZipFile("built.egg") as z:
                 names = z.namelist()
         assert "project/__init__.py" in names
-        assert not any("ignored" in n for n in names)
+        assert any("ignored" in n for n in names)
 
     @mock.patch("requests.sessions.Session.send")
     @mock.patch("shub.config.load_shub_config")

@@ -14,7 +14,6 @@ from shub.utils import (
     create_default_setup_py,
     inside_project,
     remember_cwd,
-    run_cmd,
     run_python,
 )
 
@@ -34,11 +33,8 @@ dependencies. To make third-party libraries available to your project on
 Scrapy Cloud, list them in the `requirements` section of your scrapinghub.yml
 instead.
 
-If the project is inside a git repository, the egg is built from a copy of
-the working directory that leaves out anything git considers ignored (e.g.
-via .gitignore), so build artifacts, local secrets, and stray virtualenvs
-don't end up in the egg. Uncommitted changes to tracked files are still
-included. To build the egg only from what is committed, use:
+To build the egg only from the files committed to git HEAD, leaving out
+uncommitted changes and untracked files, use:
 
     shub build-egg --from-head myproject.egg
 """
@@ -89,18 +85,11 @@ def build_project_egg(from_head=False):
     """
     if not inside_project():
         raise NotFoundException("No Scrapy project found in this location.")
-    git = shutil.which("git")
     if from_head:
+        git = shutil.which("git")
         if not git:
             raise NotFoundException("--from-head requires git.")
         return _build_egg_from_git_head(git)
-    if git:
-        try:
-            return _build_egg_from_git_filtered_files(git)
-        except SubcommandException:
-            # Not a git repository (or `git ls-files` otherwise failed): fall
-            # back to building from the working directory as-is.
-            pass
     return _build_egg_in_cwd()
 
 
@@ -125,37 +114,6 @@ def _build_egg_in_cwd():
     run_python(["setup.py", "clean", "-a", "bdist_egg", "-d", d])
     egg = str(next(Path(d).glob("*.egg")))
     return egg, d
-
-
-def _build_egg_from_git_filtered_files(git):
-    """
-    Copy the working directory into a temporary directory, leaving out
-    anything git considers ignored (via `git ls-files`), then build the egg
-    from there.
-
-    Tracked files are copied with their current, possibly uncommitted,
-    contents, and untracked-but-not-ignored files are included too: this only
-    strips out gitignored cruft (build artifacts, local secrets, stray
-    virtualenvs, etc.), it doesn't require anything to be committed.
-    """
-    paths = run_cmd(
-        [git, "ls-files", "--cached", "--others", "--exclude-standard"],
-    ).splitlines()
-    filtered_dir = tempfile.mkdtemp(prefix="shub-deploy-filtered-")
-    try:
-        for path in paths:
-            if not Path(path).is_file():
-                # e.g. a tracked file staged for deletion but not yet removed
-                # from the index
-                continue
-            dest = Path(filtered_dir, path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, dest)
-        with remember_cwd():
-            os.chdir(filtered_dir)
-            return _build_egg_in_cwd()
-    finally:
-        shutil.rmtree(filtered_dir, ignore_errors=True)
 
 
 def _build_egg_from_git_head(git):
